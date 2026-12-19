@@ -1380,3 +1380,45 @@ test "a64 jit: scalar FP chains from loads through arithmetic and FMA to stores 
     }
     if (jc.enabled) try t.expect(jitStats(&ms[0]).compiles >= 1);
 }
+
+test "a64 jit path: register dispatch across eight cases, short budgets and an unknown target" {
+    if (!@import("../../emu/path.zig").learns) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        // Eight distinct cases. Each writes the next address to x11 and
+        // branches back to the same BR x11. Vary x0 to detect wrong edges.
+        var page = [_]u32{0} ** 514;
+        for (0..8) |i| {
+            const pc = 0x10100 + 16 * i;
+            const next: u32 = @intCast(0x100 + 16 * ((i + 3) % 8));
+            const delta: u32 = @intCast(i + 1);
+            page[64 + 4 * i] = 0x9100_0000 | (delta << 10);
+            page[65 + 4 * i] = 0x9100_018b | (next << 10);
+            page[66 + 4 * i] = b(pc + 8, 0x10000);
+        }
+        page[512] = 0x9101_0000;
+        page[513] = svc;
+        page[0] = 0xd61f_0160;
+        m.code(0x10000, &page);
+        m.regs.x[11] = 0x10100;
+        m.regs.x[12] = 0x10000;
+        if (jc.enabled) m.cpu.priv.jit.threshold = 2048;
+    }
+    for (0..65) |i| {
+        if (i == 64) for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[11] = 0x10800;
+        };
+        const budget: u64 = if (i == 0) 65536 else i % 17 + 1;
+        const actual = ms[0].run(budget);
+        try t.expectEqual(ms[1].runRef(budget), actual);
+        if (i == 64) try t.expectEqual(@as(u32, mach.EV_SYSCALL), actual);
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled and ms[0].cpu.priv.jit.threshold != jc.never) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), ms[0].cpu.priv.jit.fails);
+    }
+}

@@ -498,6 +498,7 @@ pub const targets = branch.targets;
 pub const clusterEdges = branch.clusterEdges;
 pub const memberTail = branch.memberTail;
 pub const indirect = branch.indirect;
+pub const dispatch = branch.dispatch;
 
 const a64_off = jc.priv_off + @offsetOf(@FieldType(Cpu, "priv"), "a64");
 

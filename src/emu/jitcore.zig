@@ -2830,6 +2830,20 @@ pub fn Jit(comptime I: type) type {
             return false;
         }
 
+        /// A switch can have more than one frequently taken destination.
+        /// Keep warm cases in the same module. Only membership is predicted;
+        /// each transfer still checks the exact destination and generation.
+        fn hasDispatch(cpu: *Cpu, rg: *Region) bool {
+            if (!@hasDecl(I, "dispatch")) return false;
+            for (0..rg.n) |m| {
+                const block = rg.block(m);
+                if (block.op == kwemu.op_gone) continue;
+                const ops = I.ops(cpu, block);
+                if (ops.len > 0 and I.dispatch(ops[ops.len - 1])) return true;
+            }
+            return false;
+        }
+
         /// Collect the region for b (see above).
         fn gatherRegion(cpu: *Cpu, b: *Block, rg: *Region) void {
             const st = &cpu.priv.jit;
@@ -2848,7 +2862,10 @@ pub fn Jit(comptime I: type) type {
                 _ = appendPath(cpu, b, rg, limit);
                 // Keep an observed path or grown region together. Skip
                 // speculative successors until a hot exit warrants growth.
-                if (rg.n >= 2) return;
+                if (rg.n >= 2) {
+                    if (rg.n < limit and hasDispatch(cpu, rg)) pageWarm(cpu, b, rg, limit);
+                    return;
+                }
             }
             pageWarm(cpu, b, rg, limit);
             var q: usize = 0;
@@ -3069,7 +3086,7 @@ pub fn Jit(comptime I: type) type {
             } else {
                 // The terminator set l_npc (and l_code = done): continue at a member.
                 const last = all[all.len - 1];
-                if (path_engine.learns and !e.v2 and options.jit_targets == 0 and I.indirect(last) and b.jx.st < compiled) {
+                if (path_engine.learns and !e.v2 and options.jit_targets == 0 and I.indirect(last) and !(@hasDecl(I, "dispatch") and I.dispatch(last)) and b.jx.st < compiled) {
                     if (path_engine.prediction(b.pc, b.jx.hits)) |dest| {
                         if (rg.memberAt(dest)) |t| e.targetIf(rg, t);
                     }

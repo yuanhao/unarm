@@ -296,6 +296,12 @@ fn isCallReturnSite(tb: *const Block) bool {
     return (prev & 0xfc00_0000 == 0x9400_0000) or (prev & 0xffff_fc1f == 0xd63f_0000);
 }
 
+/// A plain register branch can dispatch a switch among many local cases.
+/// Do not extend calls or returns, which usually leave the current page.
+pub fn dispatch(last: Op) bool {
+    return last.h == .br and last.d == 0;
+}
+
 /// After member b's terminator `last`: handle indirect jumps (comparing l_npc
 /// with every member; RET only compares with call return sites) and report
 /// whether `branch.emit` already left on every path (so `emitMember` can omit
@@ -311,7 +317,9 @@ pub fn memberTail(e: *Emit, rg: *Region, b: *const Block, last: Op) bool {
             if (last.d != 0) {
                 for (0..@min(rg.n, @import("kwemu_options").jit_targets)) |t| if (isCallReturnSite(rg.block(t))) e.targetIf(rg, t);
             } else {
-                for (0..@min(rg.n, @import("kwemu_options").jit_targets)) |t| e.targetIf(rg, t);
+                const opts = @import("kwemu_options");
+                const checks = if (opts.path_learn) rg.n else @min(rg.n, opts.jit_targets);
+                for (0..checks) |t| e.targetIf(rg, t);
             }
             return false;
         },
