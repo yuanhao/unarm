@@ -17,6 +17,8 @@ npm start
 
 Open [the local playground](http://127.0.0.1:8024/). Click **Step** twice to load one million into x20. Click **+100,000** to advance the loop, then **Run** to finish. Register x19 and standard output both show `500000500000`. Switch engines to repeat the example with the reference interpreter, decoded operations or JIT compilation.
 
+For an offline demo, run `npm run offline` after building. Open `dist/unoarm.html` directly in Chrome. It includes the worker, the engine and the example program. Distribute the corresponding source with the demo.
+
 The [guest](examples/sum.S) computes the sum, formats the decimal result, writes it with Linux syscall 64 and exits with syscall 93. The build produces a small static ELF and a Wasm engine. It needs no Linux image, container or system emulator.
 
 ## Embed the engine
