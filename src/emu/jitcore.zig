@@ -2485,11 +2485,7 @@ pub fn Jit(comptime I: type) type {
                     if (@hasDecl(I, "loopPreheader")) I.loopPreheader(e, b, all[0..u]);
                     e.open(W.loop, W.void_t);
                 }
-                var pc = b.pc;
-                for (all[0..u], 0..) |o, k| {
-                    I.emitOp(e, o, k, pc, b, self_loop);
-                    pc = I.nextPc(o, pc);
-                }
+                const pc = emitSequence(e, all[0..u], b, self_loop);
                 if (!full) e.handBack(u, pc);
                 if (self_loop) e.close();
             }
@@ -3057,6 +3053,16 @@ pub fn Jit(comptime I: type) type {
             e.close();
         }
 
+        fn emitSequence(e: *Emit, all: []const I.Op, b: *const Block, self_loop: bool) u64 {
+            if (options.optimize_a64 and @hasDecl(I, "emitOptimized")) return I.emitOptimized(e, all, b, self_loop);
+            var pc = b.pc;
+            for (all, 0..) |o, k| {
+                I.emitOp(e, o, k, pc, b, self_loop);
+                pc = I.nextPc(o, pc);
+            }
+            return pc;
+        }
+
         fn emitMember(e: *Emit, cpu: *Cpu, rg: *Region, m: usize) void {
             const b = rg.block(m);
             const all = I.ops(cpu, b);
@@ -3076,11 +3082,7 @@ pub fn Jit(comptime I: type) type {
             if (self_loop and @hasDecl(I, "loopPreheader")) I.loopPreheader(e, b, all[0..u]);
             e.open(W.loop, W.void_t);
             rg.self = e.nest;
-            var pc = b.pc;
-            for (all[0..u], 0..) |o, k| {
-                I.emitOp(e, o, k, pc, b, self_loop);
-                pc = I.nextPc(o, pc);
-            }
+            const pc = emitSequence(e, all[0..u], b, self_loop);
             if (u < all.len) {
                 e.handBack(u, pc);
             } else {

@@ -1422,3 +1422,83 @@ test "a64 jit path: register dispatch across eight cases, short budgets and an u
         try t.expectEqual(@as(u64, 0), ms[0].cpu.priv.jit.fails);
     }
 }
+
+test "a64 optimizing compiler: aliases, W truncation, stack forwarding and precise exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    // The first window crosses the 12-op capacity. The following windows
+    // are separated by a flag update and a load from an unmapped address.
+    const words = [_]u32{
+        0xd282_4680, 0xf2aa_cf00, 0xf2d5_79a0, 0xf2ff_ffe0, // constant x0
+        0x8b00_0022, 0x8b00_0023, 0x8b02_0042, // duplicate, then x2+x2
+        0x9100_0421, 0x8b00_0024, 0x1100_0084, // invalidates duplicate, narrow in place
+        0xd100_43ff, 0x9100_03e5, 0x9100_43ff, // SP roundtrip
+        0xf100_009f, 0xca03_0066, 0x9100_04c6, // cmp, eor, add
+        0xd51b_d046, 0xd53b_d049, 0x9100_0529, // MSR/MRS TPIDR_EL0, add
+        0xf940_0168, 0x9100_0463, 0x9100_0463,
+        svc,
+    };
+    for (&ms) |*m| {
+        m.code(0x10000, &words);
+        m.regs.sp = 0x30000;
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..words.len + 2) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[1] = ~@as(u64, 0) - i;
+        }
+        const budget = if (i == 0) 100 else i;
+        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 optimizing compiler: 64 mixed-width integer programs against runRef" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    var words: [1024]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x219f_012d_b79a_5ae2);
+    const rand = prng.random();
+    for (&words, 0..) |*w, i| {
+        const d: u32 = rand.int(u3);
+        const n: u32 = rand.int(u3);
+        const r: u32 = rand.int(u3);
+        const sf = rand.int(u32) & 0x8000_0000;
+        const imm: u32 = rand.int(u16);
+        const regs = d | (n << 5) | (r << 16);
+        w.* = if (i % 16 == 15) svc else sf | switch (rand.int(u3)) {
+            0 => 0x5280_0000 | (imm << 5) | d,
+            1 => 0x72a0_0000 | (imm << 5) | d,
+            2 => 0x1100_0000 | ((imm & 4095) << 10) | (n << 5) | d,
+            3 => 0x0b00_0000 | regs,
+            4 => 0x4b00_0000 | regs,
+            5 => 0x4a00_0000 | regs,
+            6 => 0x2a00_0000 | regs,
+            7 => 0x0a00_0000 | regs,
+        };
+    }
+    for (&ms) |*m| {
+        m.code(0x10000, &words);
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..128) |i| {
+        for (0..8) |r| {
+            const x = rand.int(u64);
+            for (&ms) |*m| m.regs.x[r] = x;
+        }
+        for (&ms) |*m| m.regs.pc = 0x10000 + (i % 64) * 64;
+        try t.expectEqual(ms[1].runRef(64), ms[0].run(64));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries >= 64);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}

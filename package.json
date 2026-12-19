@@ -8,7 +8,7 @@
     ".": { "types": "./lib/index.d.mts", "import": "./lib/index.mjs" },
     "./engine.wasm": "./zig-out/unoarm.wasm"
   },
-  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
+  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",

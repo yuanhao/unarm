@@ -170,6 +170,33 @@ pub fn usage(o: Op) Use {
     };
 }
 
+/// Keep the original instruction indices for precise exits and budget refunds.
+/// Only a fault-free run with no side exit may be scheduled as a unit.
+pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
+    const opt = @import("optimizer.zig");
+    var pc = b.pc;
+    var k: usize = 0;
+    while (k < all.len) {
+        const n = opt.window(all[k..]);
+        if (n >= 2) {
+            vec.flush(e);
+            if (e.x.stale) {
+                reload(e);
+                e.x.stale = false;
+            }
+            opt.compile(e, all[k..][0..n]);
+            k += n;
+            pc +%= n * 4;
+        } else {
+            const o = all[k];
+            emitOp(e, o, k, pc, b, self_loop);
+            pc = nextPc(o, pc);
+            k += 1;
+        }
+    }
+    return pc;
+}
+
 pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
     const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
     const fast = if (family(o.h) == .none) gen.decode(o.aux()) else null;
