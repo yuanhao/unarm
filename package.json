@@ -1,0 +1,20 @@
+{
+  "name": "unoarm",
+  "version": "0.1.0-dev",
+  "type": "module",
+  "description": "Embeddable AArch64 userspace emulator for WebAssembly, derived from kwemu",
+  "license": "GPL-2.0-or-later",
+  "exports": {
+    ".": { "types": "./lib/index.d.mts", "import": "./lib/index.mjs" },
+    "./engine.wasm": "./zig-out/unoarm.wasm"
+  },
+  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
+  "scripts": {
+    "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
+    "demo": "node examples/run.mjs",
+    "test": "node --test test/sdk.test.mjs",
+    "test:cpu": "sh scripts/engine.sh test",
+    "bench": "node examples/bench.mjs",
+    "start": "node scripts/serve.mjs"
+  }
+}

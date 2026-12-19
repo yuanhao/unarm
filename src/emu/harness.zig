@@ -398,6 +398,17 @@ pub const Machine = struct {
         return if (m.opt.fake_time) m.cpu.icount * 10 else m.host.now_ns();
     }
 
+    /// Advance an embedded guest up to a retired-instruction boundary.
+    /// The caller can inspect registers and resume after a budget stop.
+    pub fn advance(m: *Machine, budget: u64) void {
+        const start = m.cpu.icount;
+        while (m.exit_code == null) {
+            const retired = m.cpu.icount -% start;
+            if (retired >= budget) break;
+            m.service(m.step(@min(m.opt.slice, budget - retired)));
+        }
+    }
+
     /// Run until the guest exits; returns its exit status (128+sig on a fatal trap).
     pub fn run(m: *Machine) u8 {
         const t0 = m.host.now_ns();

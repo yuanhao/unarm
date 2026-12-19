@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 Yuanhao Li -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UnoARM · AArch64 playground</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101117;color:#f6f5f0;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1080px,92%);margin:0 auto 5rem}header,nav,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{height:82px;border-bottom:1px solid #343543;font-weight:650}header small{letter-spacing:.03em}
+header b{font-size:23px;margin-right:auto;letter-spacing:-.06em}b span,#status,output{color:#cafa55}
+h1{font-size:clamp(34px,5vw,56px);line-height:1.04;letter-spacing:-.038em;margin:40px 0 16px}
+p,small,dt,footer{color:#b4b6c7}p{margin:0 0 26px}nav{gap:9px}button,select{cursor:pointer;font:inherit;color:inherit;border:1px solid #474956;background:#20212c;border-radius:7px;padding:9px 16px}
+button:hover,select:hover{border-color:#cafa55}button:disabled,select:disabled{opacity:.5;cursor:default}
+#run{color:#101117;background:#cafa55;font-weight:650;border-color:#cafa55}nav label{margin-left:auto;color:#b4b6c7}
+section{margin-top:24px;display:grid;grid-template-columns:1.2fr 1fr;border:1px solid #393b4a;border-radius:12px;overflow:hidden;background:#171821}
+article{min-width:0;padding:24px}article+article{border-left:1px solid #393b4a}
+.line{justify-content:space-between;margin-bottom:16px}h2{font-size:17px;margin:0}
+pre,code,dd,output{font:15px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
+pre{margin:0;white-space:pre-wrap}#trace{height:346.5px;overflow:auto}#trace span{display:block;color:#a6a8bb;padding-left:9px}
+#trace .active{color:#d8ff87;background:#2c3627;box-shadow:inset 3px 0 #cafa55}
+dl{margin:0}dl div{display:flex;justify-content:space-between;align-items:baseline;padding:9px 0;border-bottom:1px solid #30313d}
+dd{margin:0}dt{font-size:14px}output{display:block;font-size:23px;min-height:40px}h3{margin:24px 0 4px;font-size:14px;font-weight:500;color:#b4b6c7}a{color:inherit}footer{margin-top:16px;font-size:14px}
+@media(max-width:740px){section{grid-template-columns:1fr}article+article{border:0;border-top:1px solid #393b4a}nav label{margin-left:0}#trace{height:214.5px}article{padding:18px}pre{font-size:13px}}
+</style>
+<main>
+<header><b>Uno<span>ARM</span></b><small>AArch64 / WebAssembly</small></header>
+<h1>Step through an ARM64 program</h1>
+<p>Watch register x19 accumulate the sum from 1 to 1,000,000. The program runs entirely in this tab.</p>
+<nav>
+<button id="run" disabled>Run</button><button id="step" disabled>Step</button>
+<button id="jump" disabled>+100,000</button><button id="reset">Reset</button>
+<label for="mode">Engine</label><select id="mode"><option value="jit">Wasm JIT</option><option value="decoded">Decoded ops</option><option value="reference">Reference</option></select>
+</nav>
+<section>
+<article><div class="line"><h2>sum.S</h2><small id="status" role="status">Loading</small></div><pre id="trace"></pre></article>
+<article><div class="line"><h2>CPU state</h2><small id="pc"></small></div>
+<dl><div><dt>x19 · sum</dt><dd id="total"></dd></div><div><dt>x20 · remaining</dt><dd id="left"></dd></div>
+<div><dt>Instructions retired</dt><dd id="count"></dd></div><div><dt>Compiled modules</dt><dd id="compiled"></dd></div>
+<div><dt>System calls</dt><dd id="calls"></dd></div><div><dt>Execution time</dt><dd id="time"></dd></div></dl>
+<h3>Standard output</h3><output id="result">—</output></article>
+</section>
+<footer>Based on <a href="https://github.com/pithings/unkernel">kwemu</a> · <a href="examples/sum.S">Guest source</a> · <a href="lib/index.mjs">JavaScript API</a> · <a href="LICENSE">GPL-2.0-or-later</a></footer>
+</main>
+<script type="module" src="examples/ui.mjs"></script>
+</html>

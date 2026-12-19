@@ -40,7 +40,11 @@ export fn kwh_buf(len: usize) ?[*]u8 {
     return if (len <= scratch.len) &scratch else null;
 }
 
-export fn kwh_run(elf_len: usize, args_len: usize, flags: u32) i32 {
+var guest: ?harness.Machine = null;
+
+export fn uno_load(elf_len: usize, args_len: usize, flags: u32) i32 {
+    if (elf_len > scratch.len or args_len > scratch.len - elf_len) return -3;
+    guest = null;
     // Fresh zeroed physical memory per run (grown once; re-zero what was used).
     if (phys) |p| @memset(p[0..phys_used], 0) else {
         const pages = phys_size / 65536;
@@ -51,9 +55,10 @@ export fn kwh_run(elf_len: usize, args_len: usize, flags: u32) i32 {
     }
     var argv: [harness.max_args - 3][]const u8 = undefined;
     var argc: usize = 0;
-    var it = std.mem.splitScalar(u8, scratch[elf_len..][0..args_len], 0);
+    const args = scratch[elf_len..][0..args_len];
+    var it = std.mem.splitScalar(u8, args, 0);
     while (it.next()) |s| {
-        if (s.len == 0) continue;
+        if (s.len == 0 and it.index == null) break;
         if (argc == argv.len) return -3;
         argv[argc] = s;
         argc += 1;
@@ -66,8 +71,40 @@ export fn kwh_run(elf_len: usize, args_len: usize, flags: u32) i32 {
     m.load(scratch[0..elf_len], argv[0..argc], &.{ "HOME=/", "PATH=/bin", "TERM=dumb" }) catch |e| {
         hostWrite(2, @errorName(e));
         hostWrite(2, ": cannot load guest\n");
+        phys_used = @intCast(m.next_frame);
         return -2;
     };
+    guest = m;
+    phys_used = @intCast(m.next_frame);
+    return 0;
+}
+
+/// Negative status means that the guest is still running.
+export fn uno_step(budget: u64) i32 {
+    const m = if (guest) |*machine| machine else return -2;
+    m.advance(budget);
+    phys_used = @intCast(m.next_frame);
+    return if (m.exit_code) |code| code else -1;
+}
+
+export fn uno_state(index: u32) u64 {
+    const m = if (guest) |*machine| machine else return 0;
+    return switch (index) {
+        0...30 => m.regs.x[index],
+        31 => m.regs.sp,
+        32 => m.regs.pc,
+        33 => m.cpu.icount,
+        34 => m.stats.syscalls,
+        35 => m.regs.nzcv,
+        else => 0,
+    };
+}
+
+// Keep the upstream differential runner usable with this same binary.
+export fn kwh_run(elf_len: usize, args_len: usize, flags: u32) i32 {
+    const result = uno_load(elf_len, args_len, flags);
+    if (result != 0) return result;
+    const m = &guest.?;
     const status = m.run();
     phys_used = @intCast(m.next_frame);
     return status;

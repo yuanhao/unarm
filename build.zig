@@ -147,6 +147,9 @@ pub fn build(b: *std.Build) void {
     harness_jit.rdynamic = true;
     harness_jit.export_table = true;
     harness_jit.root_module.linkLibrary(lib_wasm_jit);
+    const sdk = b.step("sdk", "Build the embeddable UnoARM engine only");
+    sdk.dependOn(&b.addInstallFile(harness_jit.getEmittedBin(), "unoarm.wasm").step);
+    b.step("cpu", "Build only the kernel-compatible CPU archive").dependOn(&b.addInstallArtifact(lib_wasm, .{}).step);
     b.installArtifact(harness_jit); // zig-out/bin/kwemu-harness-jit.wasm
     // The object a kernel links with the JIT (kernel/build.sh's default), so
     // that test/a64-test.mjs can check its imports too.

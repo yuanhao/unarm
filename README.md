@@ -1,0 +1,77 @@
+# UnoARM
+
+Run a static ARM64 program inside a browser worker or Node.js. Pause after a chosen number of instructions, read the registers, and resume the same guest. You can also link the CPU into a kernel using the C interface.
+
+UnoARM builds on [kwemu from unkernel](https://github.com/pithings/unkernel). This independent distribution adds a standalone JavaScript API, TypeScript definitions, an interactive example and an experimental compiler for frequently observed execution paths. See [NOTICE.md](NOTICE.md) for attribution and origins.
+
+## Run the first program
+
+Use Zig 0.16.0, Node.js 24 and a POSIX shell. There are no npm dependencies. The browser playground requires WebAssembly memory64 and table64. We test it in desktop Chrome.
+
+```sh
+npm run build
+npm test
+npm run demo
+npm start
+```
+
+Open [the local playground](http://127.0.0.1:8024/). Click **Step** twice to load one million into x20. Click **+100,000** to advance the loop, then **Run** to finish. Register x19 and standard output both show `500000500000`. Switch engines to repeat the example with the reference interpreter, decoded operations or JIT compilation.
+
+The [guest](examples/sum.S) computes the sum, formats the decimal result, writes it with Linux syscall 64 and exits with syscall 93. The build produces a small static ELF and a Wasm engine. It needs no Linux image, container or system emulator.
+
+## Embed the engine
+
+```js
+import { readFile } from 'node:fs/promises';
+import { createEngine } from './lib/index.mjs';
+
+const engine = await createEngine(await readFile('zig-out/unoarm.wasm'));
+const guest = engine.load(await readFile('zig-out/sum.elf'), {argv: ['sum']});
+const paused = guest.step(2);
+console.log(paused.x[20]); // 1000000n
+const finished = guest.step(4_000_000);
+console.log(finished.exitCode); // 0
+console.log(new TextDecoder().decode(guest.output().stdout));
+```
+
+In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Array to `load`. Use a worker to keep the page responsive. [The example worker](examples/worker.mjs) shows how to start a guest and send snapshots back to the page.
+
+| Operation | Behavior |
+|---|---|
+| `createEngine(bytesOrModule)` | Compiles a Wasm module once. The result can create several independent guests. |
+| `engine.load(elf, options)` | Creates a fresh Wasm instance and maps a static little-endian AArch64 ELF. Pass the entire argument list including argv[0]. |
+| `guest.step(n)` | Advances by up to n retired instructions, default one. A null exit code means execution can resume. |
+| `guest.state()` | Returns a snapshot of x0–x30, SP, PC, NZCV, instruction and syscall counts, exit status and JIT counters. Registers and instruction counts use BigInt. |
+| `guest.output()` | Returns copies of stdout and stderr as Uint8Array values. |
+| `engine.run(elf, options)` | Runs once with a default budget of 100 million instructions and returns state plus output. A null exit code means the budget ran out. Use load and step to resume. |
+
+The [type definitions](lib/index.d.mts) describe all options. Choose `mode` from `jit`, `decoded` or `reference`. The output cap defaults to 1 MiB across both streams. Exceeding it stops the guest and raises an error. When JIT compilation fails, inspect the failure count and compare with decoded mode.
+
+## Run your own program
+
+```sh
+zig cc -target aarch64-linux-musl -static -O2 test/guest/a64/hello.c -o zig-out/hello.elf
+node examples/run.mjs zig-out/hello.elf hello "two words"
+```
+
+This guest deliberately exits with status 42. The command-line runner propagates the guest status and uses 124 when its instruction budget runs out.
+
+**Scope and limits.** This is an experimental ARMv8-A userspace CPU with a small syscall implementation for static programs. It has no dynamic linker, complete Linux environment, real filesystem, network or multi-process browser. The embedded host uses a 48 MiB input area and reserves 512 MiB of guest physical memory per instance. Use small trusted programs. Instruction and output limits do not bound host memory, time spent in a syscall or total wall time. Use a disposable worker or process with an independent timeout. Keep untrusted binaries out of this development runner.
+
+## CPU integration and verification
+
+```sh
+zig build
+npm run test:cpu
+npm run bench
+```
+
+The first command builds native and Wasm CPU libraries, test runners and ARM64 guests. The CPU test uses the same path settings as the SDK. It compares generated programs and static ELFs across tiers. Put `qemu-aarch64` on PATH for an independent reference and set `WASM_OPT` to the path of Binaryen's wasm-opt for the memory32 check. The runner reports missing optional tools.
+
+The benchmark runs five checksum-verified workloads. It times execution after loading each guest, including any JIT compilation. To compare engines, pass a second SDK-compatible Wasm file with `npm run bench -- /path/to/control.wasm`. The script alternates run order. Record the machine, Node architecture and version along with the JSON lines.
+
+For integration, use `sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-atomics=true` to build `zig-out/lib/libkwemu.a`. The [C interface](include/kw_emu.h) documents guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns the scheduler. The standalone syscall runner is separate from the archive. Desktop application tests require a compatible unkernel checkout and Linux image.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.
