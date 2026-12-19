@@ -77,20 +77,17 @@ pub fn emit(e: anytype, cpu: anytype, rg: *jc.Region, next: u32, comptime check:
     for (0..rg.n) |_| e.close();
 }
 
-/// Resolve a checked edge at compile time. In the compact layout the
-/// existing table remains available for back edges and the initial entry.
+/// Resolve checked edges in the nested layout. The direct layout uses
+/// the shared forward branches and reverse post-order from kwemu.
 pub fn jump(e: anytype, rg: *jc.Region, t: usize, next: u32, comptime sync: anytype) bool {
-    if (!active or e.v2) return false;
-    const label = if (nested) blk: {
+    if (!nested or e.v2) return false;
+    const label = blk: {
         if (t < rg.cur) break :blk rg.top + t + 1;
         if (t != rg.cur + 1) {
             e.k64(2 * t);
             e.set(next);
         }
         break :blk rg.top + rg.cur + 2;
-    } else blk: {
-        if (t <= rg.cur) return false;
-        break :blk rg.top + 2 * (rg.n - t);
     };
     e.site = 2;
     sync(e);

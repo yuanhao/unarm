@@ -141,7 +141,7 @@ pub const Kind = enum(u8) {
     sha512su0,
     sha512su1,
     /// FP binary ops (FADD, FSUB, FMUL, FDIV, vector & by-element FMUL): x
-    /// 0 add, 1 sub, 2 mul, 3 div; size 2 S, 3 D
+    /// 0 add, 1 sub, 2 mul, 3 div, 4 abd, 5 recps, 6 rsqrts; size 2 S, 3 D
     fp_bin,
     /// FADDP (vector): size 2 S, 3 D
     fp_addp,
@@ -416,7 +416,7 @@ fn byElem(raw: u32) ?V {
     const h: u8 = @intFromBool(bit(raw, 11));
     const l: u8 = @intFromBool(bit(raw, 21));
     if (opcode == 0b0001 or opcode == 0b0101 or opcode == 0b1001) {
-        if (u or !bit(raw, 23)) return null;
+        if ((u and opcode != 0b1001) or !bit(raw, 23)) return null;
         const dbl = bit(raw, 22);
         if (dbl and (l != 0 or !v.q)) return null;
         const index: u8 = if (dbl) h else (h << 1) | l;
@@ -574,6 +574,11 @@ fn threeSameFp(raw: u32) ?V {
     v.size = if (dbl) 3 else 2;
     const k = (@as(u32, @intFromBool(u)) << 6) | (@as(u32, @intFromBool(a)) << 5) | bits(raw, 15, 11);
     switch (k) {
+        0b0_0_11111, 0b0_1_11111 => {
+            if (!jc.fma_ok) return null;
+            v.k = .fp_bin;
+            v.x = if (a) 6 else 5;
+        },
         0b0_0_11010 => {
             v.x = 0;
             v.code = if (dbl) cm.S.f64x2_add else cm.S.f32x4_add;
@@ -586,7 +591,7 @@ fn threeSameFp(raw: u32) ?V {
             v.x = 1;
             v.code = if (dbl) cm.S.f64x2_sub else cm.S.f32x4_sub;
         },
-        0b1_0_11011 => {
+        0b0_0_11011, 0b1_0_11011 => {
             v.x = 2;
             v.code = if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul;
         },
@@ -634,7 +639,7 @@ fn threeSameFp(raw: u32) ?V {
 }
 
 /// The scalar forms (sh 1, q false) of simd_fp.scalarThreeSame that have a
-/// vector fast path: FCMEQ, FCMGE, FCMGT, FACGE, FACGT, FABD (S, D).
+/// vector fast path: FCMEQ, FCMGE, FCMGT, FACGE, FACGT, FABD, FMULX (S, D).
 fn scalarThreeSameFp(raw: u32) ?V {
     var v = regs3(raw, .fp_cmp);
     const u = bit(raw, 29);
@@ -646,6 +651,16 @@ fn scalarThreeSameFp(raw: u32) ?V {
     v.size = if (dbl) 3 else 2;
     const k = (@as(u32, @intFromBool(u)) << 6) | (@as(u32, @intFromBool(a)) << 5) | bits(raw, 15, 11);
     switch (k) {
+        0b0_0_11111, 0b0_1_11111 => {
+            if (!jc.fma_ok) return null;
+            v.k = .fp_bin;
+            v.x = if (a) 6 else 5;
+        },
+        0b0_0_11011 => {
+            v.k = .fp_bin;
+            v.x = 2;
+            v.code = if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul;
+        },
         0b0_0_11100 => v.code = if (dbl) cm.S.f64x2_eq else cm.S.f32x4_eq,
         0b1_0_11100 => v.code = if (dbl) cm.S.f64x2_ge else cm.S.f32x4_ge,
         0b1_1_11100 => v.code = if (dbl) cm.S.f64x2_gt else cm.S.f32x4_gt,
@@ -684,11 +699,11 @@ fn scalarMiscFp(raw: u32) ?V {
     return v;
 }
 
-/// simd_fp.indexed, scalar: FMUL, FMLA, FMLS (S, D; FMULX stays a call),
+/// simd_fp.indexed, scalar: FMUL, FMULX, FMLA, FMLS (S, D),
 /// with Vm's element broadcast as the vector forms.
 fn scalarByElemFp(raw: u32) ?V {
     const opcode = bits(raw, 15, 12);
-    if (bit(raw, 29) or !bit(raw, 23)) return null;
+    if ((bit(raw, 29) and opcode != 0b1001) or !bit(raw, 23)) return null;
     if (opcode != 0b0001 and opcode != 0b0101 and opcode != 0b1001) return null;
     const dbl = bit(raw, 22);
     const h: u8 = @intFromBool(bit(raw, 11));
@@ -751,13 +766,16 @@ fn acrossFp(raw: u32) ?V {
     return v;
 }
 
-/// simd_fp.twoRegMisc's FCVTN, FCVTN2 (D to S) and FCVTL, FCVTL2 (S to D);
-/// the half-precision forms, FCVTXN and BFCVTN stay calls (or ILLEGAL).
+/// simd_fp.twoRegMisc's FCVTN, FCVTN2 (D to S) and FCVTL, FCVTL2 (S to D,
+/// size 3; H to S, size 2); FCVTN to half, FCVTXN and BFCVTN stay calls (or
+/// ILLEGAL).
 fn fpCvtNarrowLong(raw: u32) ?V {
-    if (bit(raw, 29) or bit(raw, 23) or !bit(raw, 22)) return null;
-    var v = regs3(raw, if (bits(raw, 16, 12) == 0b10111) .fp_cvtl else .fp_cvtn);
+    if (bit(raw, 29) or bit(raw, 23)) return null;
+    const long = bits(raw, 16, 12) == 0b10111;
+    if (!long and !bit(raw, 22)) return null;
+    var v = regs3(raw, if (long) .fp_cvtl else .fp_cvtn);
     v.imm = raw;
-    v.size = 3;
+    v.size = if (bit(raw, 22)) 3 else 2;
     return v;
 }
 
@@ -3066,20 +3084,34 @@ fn emitFpBin(e: *Emit, v: V, at: At) void {
     e.set(b_loc);
     e.get(a_loc);
     e.get(b_loc);
-    vop(e, v.code);
-    e.set(r_loc);
-    inRangeMask(e, r_loc, dbl);
-    isZeroMask(e, r_loc, dbl);
-    if (v.x == 2) {
-        isZeroMask(e, a_loc, dbl);
-        isZeroMask(e, b_loc, dbl);
+    if (v.x >= 5) {
+        const half = v.x == 6;
+        if (dbl) k64x2(e, if (half) 0x4008_0000_0000_0000 else 0x4000_0000_0000_0000) else k32x4(e, if (half) 0x4040_0000 else 0x4000_0000);
+        e.vop(if (dbl) cm.S.f64x2_relaxed_nmadd else cm.S.f32x4_relaxed_nmadd);
+        if (half) {
+            if (dbl) k64x2(e, 0x3fe0_0000_0000_0000) else k32x4(e, 0x3f00_0000);
+            e.vop(if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul);
+        }
+        e.set(r_loc);
+        // A finite normal result excludes nonfinite factors. The exponent
+        // margin keeps the halving exact and excludes intermediate overflow.
+        inRangeMask(e, r_loc, dbl);
+    } else {
+        vop(e, v.code);
+        e.set(r_loc);
+        inRangeMask(e, r_loc, dbl);
+        isZeroMask(e, r_loc, dbl);
+        if (v.x == 2) {
+            isZeroMask(e, a_loc, dbl);
+            isZeroMask(e, b_loc, dbl);
+            e.vop(v128_or);
+            e.vop(v128_and);
+        } else if (v.x == 3) {
+            isZeroMask(e, a_loc, dbl);
+            e.vop(v128_and);
+        }
         e.vop(v128_or);
-        e.vop(v128_and);
-    } else if (v.x == 3) {
-        isZeroMask(e, a_loc, dbl);
-        e.vop(v128_and);
     }
-    e.vop(v128_or);
     e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
     fpcrFast(e);
     e.op(W.i32_and);
@@ -3649,8 +3681,6 @@ const f64x2_ceil: u32 = 0x74;
 const f64x2_floor: u32 = 0x75;
 const f64x2_trunc: u32 = 0x7a;
 const f64x2_nearest: u32 = 0x94;
-const f64x2_extract: u32 = 0x21;
-const f64x2_replace: u32 = 0x22;
 
 fn isSc(v: V) bool {
     return v.sh == 1;
@@ -3819,7 +3849,7 @@ fn emitFpCvti(e: *Emit, v: V, at: At) void {
         k128(e, 0, 0);
         for (0..2) |i| {
             e.get(r_loc);
-            e.vlane(f64x2_extract, @intCast(i));
+            e.vlane(cm.S.f64x2_extract_lane, @intCast(i));
             e.op(if (unsigned) W.i64_trunc_f64_u else W.i64_trunc_f64_s);
             e.vlane(cm.S.i64x2_replace_lane, @intCast(i));
         }
@@ -3878,7 +3908,7 @@ fn emitFpCvtf2(e: *Emit, v: V, at: At) void {
     for (0..2) |i| {
         e.get(lu + @as(u32, @intCast(i)));
         e.op(if (unsigned) W.f64_convert_i64_u else W.f64_convert_i64_s);
-        e.vlane(f64x2_replace, @intCast(i));
+        e.vlane(cm.S.f64x2_replace_lane, @intCast(i));
     }
     cm.setV(e, v.d);
     e.get(lw);
@@ -3891,6 +3921,7 @@ fn emitFpCvtf2(e: *Emit, v: V, at: At) void {
 /// FCVTL, FCVTL2 (S to D): exact for lanes that are not NaNs (with FZ, not
 /// denormals either), in any rounding mode.
 fn emitFpCvtl(e: *Emit, v: V, at: At) void {
+    if (v.size == 2) return emitFpCvtlHalf(e, v, at);
     get(e, v.n);
     k128(e, 0, 0);
     shuffle(e, if (v.q) .{ 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 } else .{ 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 });
@@ -3904,6 +3935,50 @@ fn emitFpCvtl(e: *Emit, v: V, at: At) void {
     e.open(W.@"if", W.void_t);
     e.get(lq);
     e.vop(cm.S.f64x2_promote_low_f32x4);
+    cm.setV(e, v.d);
+    e.op(W.@"else");
+    vecFpSlow(e, v, at);
+    e.close();
+}
+
+/// FCVTL, FCVTL2 (H to S) as generic.zig's FCVT Sd, Hn lane by lane: every
+/// lane a zero or normal half (exact under any FPCR, no flags), else
+/// vecFpSlow. Locals: lq the halves, lq + 1 their magnitudes, lq + 2 the
+/// zero lanes.
+fn emitFpCvtlHalf(e: *Emit, v: V, at: At) void {
+    const h_loc = lq;
+    const m_loc = lq + 1;
+    const z_loc = lq + 2;
+    get(e, v.n);
+    e.vop(if (v.q) cm.S.i32x4_extend_high_i16x8_u else cm.S.i32x4_extend_low_i16x8_u);
+    e.tee(h_loc);
+    k32x4(e, 0x7fff);
+    e.vop(v128_and);
+    e.tee(m_loc);
+    k32x4(e, 0x400);
+    e.vop(cm.S.i32x4_sub);
+    k32x4(e, 0x7800);
+    e.vop(cm.S.i32x4_lt_u);
+    e.get(m_loc);
+    k32x4(e, 0);
+    e.vop(cm.S.i32x4_eq);
+    e.tee(z_loc);
+    e.vop(v128_or);
+    e.vop(cm.S.i32x4_all_true);
+    e.open(W.@"if", W.void_t);
+    e.get(h_loc);
+    e.get(m_loc);
+    e.vop(v128_xor);
+    e.k32(16);
+    e.vop(cm.S.i32x4_shl);
+    e.get(m_loc);
+    k32x4(e, (127 - 15) << 10);
+    e.vop(cm.S.i32x4_add);
+    e.k32(13);
+    e.vop(cm.S.i32x4_shl);
+    e.get(z_loc);
+    e.vop(v128_andnot);
+    e.vop(v128_or);
     cm.setV(e, v.d);
     e.op(W.@"else");
     vecFpSlow(e, v, at);
@@ -4004,7 +4079,7 @@ fn ldst1(e: *Emit, v: V, at: At) void {
     const load = v.k == .ld1;
     cm.get(e, v.n);
     e.set(cm.l_va);
-    e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, per * v.sh);
+    if (load) e.tlbCheckSplit(at.k, at.pc, per * v.sh) else e.tlbCheck(at.k, at.pc, jc.tlb_w_off, per * v.sh);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(lu);
     for (0..v.sh) |j| {
@@ -4043,7 +4118,7 @@ fn ldstN(e: *Emit, v: V, at: At) void {
     const load = v.k == .ldn;
     cm.get(e, v.n);
     e.set(cm.l_va);
-    e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, total);
+    if (load) e.tlbCheckSplit(at.k, at.pc, total) else e.tlbCheck(at.k, at.pc, jc.tlb_w_off, total);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(lu);
     if (load) {
@@ -4207,7 +4282,7 @@ fn pairEmit(e: *Emit, v: V, at: At) void {
         e.op(W.i64_add);
     }
     e.set(cm.l_va);
-    e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, 2 * n);
+    if (load) e.tlbCheckSplit(at.k, at.pc, 2 * n) else e.tlbCheck(at.k, at.pc, jc.tlb_w_off, 2 * n);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(lu);
     for (0..2) |j| {
@@ -4248,7 +4323,7 @@ fn ldstSingle(e: *Emit, v: V, at: At) void {
     const n: u64 = @as(u64, 1) << v.size;
     cm.get(e, v.n);
     e.set(cm.l_va);
-    e.tlbCheck(at.k, at.pc, if (v.k == .st1s) jc.tlb_w_off else jc.tlb_r_off, n);
+    if (v.k == .st1s) e.tlbCheck(at.k, at.pc, jc.tlb_w_off, n) else e.tlbCheckSplit(at.k, at.pc, n);
     switch (v.k) {
         .ld1s => {
             get(e, v.d);
@@ -5112,7 +5187,7 @@ fn vreg(r: std.Random) u32 {
     // a few registers often, so that results feed later ops
     return if (r.uintLessThan(u32, 4) == 0) r.uintLessThan(u32, 32) else r.uintLessThan(u32, 6);
 }
-fn pick(r: std.Random, comptime T: type, xs_: []const T) T {
+pub fn pick(r: std.Random, comptime T: type, xs_: []const T) T {
     return xs_[r.uintLessThan(usize, xs_.len)];
 }
 
@@ -5428,8 +5503,8 @@ fn genFmaVec(r: std.Random, out: []u32, pc: u64) usize {
 /// FACGT, FABD (vector and scalar), FMUL/FMLA/FMLS by element (scalar),
 /// FADDP/FMAXP/FMINP/FMAXNMP/FMINNMP (vector and scalar), FMAXV/FMINV/
 /// FMAXNMV/FMINNMV, FRINT*, FCVT{N,M,P,Z,A}{S,U}, SCVTF/UCVTF (D lanes),
-/// FCVTN(2), FCVTL(2), with random Q, sz, U and neighbouring opcodes
-/// (reserved, half-precision, FMULX, FCVTXN: calls or ILLEGAL), between
+/// FCVTN(2), FCVTL(2) (also from half edge values), with random Q, sz, U and neighbouring opcodes
+/// (reserved, half-precision, FCVTXN: calls or ILLEGAL), between
 /// `genFpVec`'s words and values at rounding ties, at the integral limit
 /// (2^23, 2^52), at the integer limits, at single precision's ends (for
 /// FCVTN, also exact ties of its rounding) and 64-bit integers around 2^53;
@@ -5445,11 +5520,24 @@ fn genFpMore(r: std.Random, out: []u32, pc: u64) usize {
     switch (r.uintLessThan(u32, 22)) {
         0, 1, 2 => return genFpVec(r, out, pc),
         20 => { // FPCR, FPSR cleared, a NaN, denormal, tie or limit into Vn, FCVTL or FCVTN of it, FPSR read
-            const fc = pick(r, u32, &.{ 0, 0, 1 << 6, 2 << 6, 3 << 6, 1 << 8, 1 << 9, 3 << 8 });
+            const fc = pick(r, u32, &.{ 0, 0, 1 << 6, 2 << 6, 3 << 6, 1 << 8, 1 << 9, 3 << 8, 1 << 10, (1 << 10) | (1 << 9), 1 << 3 });
             out[0] = 0xd2a0_0000 | (fc << 5) | x9; // movz x9, #fc, lsl 16
             out[1] = 0xd51b_4400 | x9; // msr fpcr, x9
             out[2] = 0xd51b_4420 | 31; // msr fpsr, xzr
-            const narrow = r.boolean();
+            const form = r.uintLessThan(u32, 3);
+            const narrow = form == 0;
+            if (form == 2) { // a half into Vn's H lanes, FCVTL(2) .4s, .4h/.8h
+                const h = pick(r, u32, &.{ 0x0000, 0x0001, 0x03ff, 0x0400, 0x3c00, 0x3555, 0x7bff, 0x7c00, 0x7c01, 0x7e00, 0x7fff, r.uintLessThan(u32, 0x8000) }) | (r.uintLessThan(u32, 2) << 15);
+                out[3] = 0x5280_0000 | (h << 5) | x9; // movz w9, #h
+                out[4] = if (r.uintLessThan(u32, 3) == 0)
+                    0x4e02_1c00 | (r.uintLessThan(u32, 8) << 18) | (x9 << 5) | vn // ins vN.h[lane], w9
+                else
+                    0x4e02_0c00 | (x9 << 5) | vn; // dup vN.8h, w9
+                out[5] = 0x0e21_7800 | q | (vn << 5) | vd; // fcvtl{2}
+                out[6] = 0xd53b_4420 | kt.dst(r); // mrs xD, fpsr
+                out[7] = 0xd51b_4420 | 31; // msr fpsr, xzr
+                return 8;
+            }
             if (narrow) {
                 const top = pick(r, u32, &.{ 0x3ff0, 0x3ff0, 0x3fb9, 0x47ef, 0x47f0, 0x3810, 0x380f, 0x36a0, 0x0008, 0x0000, 0x7ff4, 0x7ff8 }) | (r.uintLessThan(u32, 2) << 15);
                 out[3] = 0xd2e0_0000 | (top << 5) | x9; // movz x9, #top, lsl 48

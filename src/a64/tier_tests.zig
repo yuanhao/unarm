@@ -1090,12 +1090,19 @@ fn gen(r: std.Random, out: []u32, i: usize) usize {
         72...73 => w = 0x3600_0000 | (r.uintLessThan(u32, 2) << 31) | (r.uintLessThan(u32, 2) << 24) | (r.uintLessThan(u32, 32) << 19) | ((@as(u32, @bitCast(off(r, -12, 24))) & 0x3fff) << 5) | anyReg(r), // tbz
         74...75 => w = A.b(off(r, -16, 40)),
         76 => w = A.bl(off(r, -16, 600)),
-        77 => if (words_left >= 2) { // adr x16, target; br/blr x16
+        77 => if (words_left >= 3) { // adr x16, target; [orr x16, x16, #tag;] br/blr x16
             const tgt: i32 = off(r, -20, 40);
             const imm: u32 = @bitCast(tgt * 4);
             out[i] = 0x1000_0000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5) | 16;
-            out[i + 1] = (if (r.boolean()) @as(u32, 0xd61f_0000) else 0xd63f_0000) | (16 << 5);
-            return 2;
+            var n: usize = 1;
+            if (r.boolean()) {
+                // bit 60, the top byte, or bit 55 (kept: faults)
+                const masks = [_]u32{ 0xb244_0210, 0xb248_1e10, 0xb249_0210 };
+                out[i + n] = masks[r.uintLessThan(usize, masks.len)];
+                n += 1;
+            }
+            out[i + n] = (if (r.boolean()) @as(u32, 0xd61f_0000) else 0xd63f_0000) | (16 << 5);
+            return n + 1;
         } else {
             w = A.nop;
         },
@@ -1556,4 +1563,59 @@ test "a64 tier: a costly side exit bounds a later decode without changing either
     try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, other)).ninsn);
     try expectEv(&m, mach.EV_SYSCALL, m.run(100));
     try t.expectEqual(@as(u64, 39), m.regs.x[0]);
+}
+
+fn checkFpWords(comptime T: type, words: []const u32, edges: []const T) !void {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    for (words, 0..) |word, i| {
+        const pc = 0x10000 + i * 4096;
+        m.code(pc, &.{ word, A.svc });
+        ref.code(pc, &.{ word, A.svc });
+        for (edges, 0..) |a, j| {
+            const b = edges[(j + 1) % edges.len];
+            try checkFpModes(T, &m, &ref, pc, a, b);
+        }
+    }
+}
+
+fn checkFpModes(comptime T: type, m: *Machine, ref: *Machine, pc: u64, a: T, b: T) !void {
+    const lanes = 128 / @bitSizeOf(T);
+    var n = [_]T{a} ** lanes;
+    n[1] = b;
+    for ([_]u32{ 0, 1 << 24, 1 << 25, 3 << 24, 3 << 22 }) |fc| {
+        for ([_]u32{ 0, 16 }) |fs| {
+            m.regs.pc = pc;
+            m.regs.fpcr = fc;
+            m.regs.fpsr = fs;
+            m.regs.v[0] = ~@as(u128, 0);
+            m.regs.v[1] = @bitCast(n);
+            m.regs.v[2] = @bitCast([_]T{b} ** lanes);
+            ref.regs = m.regs;
+            try expectEv(ref, mach.EV_SYSCALL, ref.runRef(8));
+            try expectEv(m, mach.EV_SYSCALL, m.run(8));
+            try t.expectEqual(ref.regs.v[0], m.regs.v[0]);
+            try t.expectEqual(ref.regs.fpsr, m.regs.fpsr);
+        }
+    }
+}
+
+const edgeS = [_]u32{ 0, 0x7f800000, 0xff800000, 0x80000000, 0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, 0x7fc00001, 0x7f800001, 0x3fc00000, 0x40000000 };
+const edgeD = [_]u64{ 0, 0x7ff0000000000000, 0xfff0000000000000, 0x8000000000000000, 0, 1, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff, 0x7ff8000000000001, 0x7ff0000000000001, 0x3ff8000000000000, 0x4000000000000000 };
+
+test "a64 tier: scalar pairwise FP results and status" {
+    try checkFpWords(u32, &.{ 0x7e30d820, 0x7e30c820, 0x7eb0c820, 0x7e30f820, 0x7eb0f820 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x7e70d820, 0x7e70c820, 0x7ef0c820, 0x7e70f820, 0x7ef0f820 }, &edgeD);
+}
+
+test "a64 tier: FMULX including zero times infinity results and status" {
+    try checkFpWords(u32, &.{ 0x5e22dc20, 0xe22dc20, 0x4e22dc20, 0x7f829020, 0x2f829020, 0x6f829020 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x5e62dc20, 0x4e62dc20, 0x7fc29020, 0x6fc29020 }, &edgeD);
+}
+
+test "a64 tier: FRECPS and FRSQRTS results and status" {
+    try checkFpWords(u32, &.{ 0x5e22fc20, 0xe22fc20, 0x4e22fc20, 0x5ea2fc20, 0xea2fc20, 0x4ea2fc20 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x5e62fc20, 0x4e62fc20, 0x5ee2fc20, 0x4ee2fc20 }, &edgeD);
 }
