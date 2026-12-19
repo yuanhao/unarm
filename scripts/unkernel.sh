@@ -17,7 +17,7 @@ fi
 for target in up smp; do
   atomics=false
   if [ "$target" = smp ]; then atomics=true; fi
-  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-atomics="$atomics" --prefix "$root/zig-out/$target"
+  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-interactive=true -Dkwemu-atomics="$atomics" --prefix "$root/zig-out/$target"
   test -s "$root/zig-out/$target/lib/libkwemu.a"
 done
 printf 'KWEMU=%s\nKWEMU_SMP=%s\n' "$root/zig-out/up/lib/libkwemu.a" "$root/zig-out/smp/lib/libkwemu.a"
