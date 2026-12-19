@@ -47,7 +47,7 @@ In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Arra
 | `guest.output()` | Returns copies of stdout and stderr as Uint8Array values. |
 | `engine.run(elf, options)` | Runs once with a default budget of 100 million instructions and returns state plus output. A null exit code means the budget ran out. Use load and step to resume. |
 
-The [type definitions](lib/index.d.mts) describe all options. Choose `mode` from `jit`, `decoded` or `reference`. The output cap defaults to 1 MiB across both streams. Exceeding it stops the guest and raises an error. When JIT compilation fails, inspect the failure count and compare with decoded mode.
+The [type definitions](lib/index.d.mts) describe all options. Choose `mode` from `jit`, `decoded` or `reference`. With `chain: true`, the JIT can transfer directly between compiled modules on hosts that support Wasm tail calls. Check `state.jit.chaining` for availability. Chaining is opt-in. The output cap defaults to 1 MiB across both streams. Exceeding it stops the guest and raises an error. When JIT compilation fails, inspect the failure count and compare with decoded mode.
 
 ## Run your own program
 
@@ -70,9 +70,26 @@ npm run bench
 
 The first command builds native and Wasm CPU libraries, test runners and ARM64 guests. The CPU test uses the same path settings as the SDK. It compares generated programs and static ELFs across tiers. Put `qemu-aarch64` on PATH for an independent reference and set `WASM_OPT` to the path of Binaryen's wasm-opt for the memory32 check. The runner reports missing optional tools.
 
-The benchmark runs five checksum-verified workloads. It times execution after loading each guest, including any JIT compilation. To compare engines, pass a second SDK-compatible Wasm file with `npm run bench -- /path/to/control.wasm`. The script alternates run order. Record the machine, Node architecture and version along with the JSON lines.
+The benchmark runs five checksum-verified workloads. It times execution after loading each guest, including any JIT compilation. To compare engines, pass a second SDK-compatible Wasm file with `npm run bench -- /path/to/control.wasm`. The script alternates run order. Use `CHAIN=1 npm run bench` to measure chained transfers. Record the machine, Node architecture and version along with the JSON lines.
 
-For integration, use `sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-atomics=true` to build `zig-out/lib/libkwemu.a`. The [C interface](include/kw_emu.h) documents guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns the scheduler. The standalone syscall runner is separate from the archive. Desktop application tests require a compatible unkernel checkout and Linux image.
+## Use UnoARM in unkernel
+
+This checkout targets **CPU ABI 7**. The kernel tree, both CPU archives and the JavaScript host must agree on the CPU interface. See [NOTICE.md](NOTICE.md) for the source revision. The [C interface](include/kw_emu.h) covers guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns scheduling. The standalone syscall runner is separate from the archive.
+
+With a compatible unkernel checkout and its normal kernel toolchain, run these commands from UnoARM on the kernel build machine.
+
+```sh
+kernel=/path/to/unkernel
+unoarm="$PWD"
+sh scripts/unkernel.sh "$kernel"
+export KWEMU="$unoarm/zig-out/up/lib/libkwemu.a"
+export KWEMU_SMP="$unoarm/zig-out/smp/lib/libkwemu.a"
+cd "$kernel"
+kernel/build.sh kernel
+kernel/build.sh smp
+```
+
+The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 
 ## Contributing
 

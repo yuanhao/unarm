@@ -63,3 +63,18 @@ test('reject invalid inputs before execution', () => {
   assert.throws(() => engine.load(sum, {mode:'fast'}), /mode/);
   assert.throws(() => engine.load(sum, {maxOutput:-1}), /maxOutput/);
 });
+
+test('chained execution preserves instruction budgets and output', () => {
+  const guest = engine.load(sum, {chain:true});
+  for (const n of [700001, 999999, 300003, 1, 2000000]) guest.step(n);
+  const {jit, ...result} = guest.state();
+  const control = engine.load(sum);
+  control.step(4000000);
+  const {jit: plain, ...expected} = control.state();
+  assert.equal(plain.chaining, false);
+  assert.equal(jit.failures, 0);
+  assert.deepEqual(result, expected);
+  assert.deepEqual(guest.output(), control.output());
+  assert.equal(engine.load(sum, {mode:'decoded', chain:true}).state().jit.chaining, false);
+  assert.throws(() => engine.load(sum, {chain:1}), /chain/);
+});

@@ -5,6 +5,8 @@ export interface Options {
   /** Complete argv, including the program name. */
   argv?: readonly string[]
   mode?: Mode
+  /** Enable direct transfers between JIT modules on engines with Wasm tail calls. */
+  chain?: boolean
   /** Combined stdout and stderr byte limit. */
   maxOutput?: number
 }
@@ -16,7 +18,7 @@ export interface State {
   sp: bigint
   x: bigint[]
   nzcv: number
-  jit: {compiled: number, failures: number, bytes: number}
+  jit: {compiled: number, failures: number, bytes: number, chaining: boolean}
 }
 export interface Output {stdout: Uint8Array, stderr: Uint8Array}
 export interface Guest {

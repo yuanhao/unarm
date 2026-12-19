@@ -6,6 +6,7 @@ import { strict as assert } from 'node:assert';
 import { createEngine } from '../lib/index.mjs';
 
 const read = path => readFile(new URL('../zig-out/' + path, import.meta.url));
+const chain = process.env.CHAIN === '1';
 const rounds = Number(process.env.ROUNDS ?? 4);
 if (!Number.isSafeInteger(rounds) || rounds < 2) throw new RangeError('ROUNDS must be at least two');
 const engines = [['unoarm', await createEngine(await read('unoarm.wasm'))]];
@@ -16,7 +17,7 @@ const reference = new Map();
 for (let round = 0; round < rounds; round++) {
   for (const [label, engine] of round % 2 ? [...engines].reverse() : engines) {
     for (const [name, expected] of Object.entries(check)) {
-      const guest = engine.load(elf, {argv:['kbench', name]});
+      const guest = engine.load(elf, {argv:['kbench', name], chain});
       const start = performance.now();
       const state = guest.step(10_000_000_000);
       const ms = performance.now() - start;
@@ -27,7 +28,7 @@ for (let round = 0; round < rounds; round++) {
       if (!reference.has(name)) reference.set(name, state.instructions);
       assert.equal(state.instructions, reference.get(name));
       console.log(JSON.stringify({round, label, name, ms, instructions:String(state.instructions),
-        compiled:state.jit.compiled, bytes:state.jit.bytes, arch:process.arch, node:process.version}));
+        chaining:state.jit.chaining, compiled:state.jit.compiled, bytes:state.jit.bytes, arch:process.arch, node:process.version}));
     }
   }
 }
