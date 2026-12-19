@@ -5,6 +5,7 @@
 //! the window. Every register is observable at that boundary. Decoded ops
 //! remain immutable, including when a region has multiple entry points.
 
+const compact = @import("kwemu_options").compact_a64;
 const O = @import("../ops.zig");
 const cm = @import("common.zig");
 const Emit = @import("emit.zig").Emit;
@@ -89,6 +90,24 @@ const Value = struct {
             .bxor => l ^ r,
         }) & v.mask();
     }
+    // No instruction may inspect the intermediate result. A W write
+    // followed by an X operation truncates in the middle and cannot merge.
+    fn combine(v: *Value, next: Value) bool {
+        if (!next.keep or next.lhs != v.dst or next.dst != v.dst or
+            next.kind != v.kind or next.rhs != zr or v.rhs != zr or
+            (v.narrow and !next.narrow)) return false;
+        v.imm = switch (v.kind) {
+            .add => v.imm +% next.imm,
+            .sub => v.imm +% next.imm,
+            .band => v.imm & next.imm,
+            .bor => v.imm | next.imm,
+            .bxor => v.imm ^ next.imm,
+            else => return false,
+        };
+        v.narrow = next.narrow;
+        v.imm &= v.mask();
+        return true;
+    }
     fn reads(v: Value) u32 {
         return bit(v.lhs) | bit(v.rhs);
     }
@@ -136,10 +155,12 @@ const IR = struct {
         const right = if (v.rhs == zr) v.imm else ir.constant(v.rhs);
         if (left != null and right != null) return Value.literal(v.dst, v.eval(left.?, right.?, o));
         if (v.kind == .insert) return v;
-        if (right) |r| {
+        // Preserve the cheap local.get when substituting a wide literal
+        // would duplicate a multi-byte constant already resident in a local.
+        if (right != null and (v.rhs == zr or !compact or right.? +% 64 < 128)) {
             v.rhs = zr;
-            v.imm = r & v.mask();
-        } else if (left != null and v.kind != .sub) {
+            v.imm = right.? & v.mask();
+        } else if (left != null and v.kind != .sub and (!compact or left.? +% 64 < 128)) {
             v.lhs = v.rhs;
             v.rhs = zr;
             v.imm = left.? & v.mask();
@@ -194,8 +215,13 @@ pub noinline fn compile(e: *Emit, ops: []const O.Op) void {
     var ir: IR = .{};
     ir.build(ops);
     var forwarded = false;
-    for (ir.code[0..ops.len], 0..) |v, i| {
+    var i: usize = 0;
+    while (i < ops.len) : (i += 1) {
+        var v = ir.code[i];
         if (!v.keep) continue;
+        if (compact) {
+            while (i + 1 < ops.len and v.combine(ir.code[i + 1])) i += 1;
+        }
         v.emit(e, ops[i], forwarded);
         forwarded = false;
         if (i + 1 < ops.len) {

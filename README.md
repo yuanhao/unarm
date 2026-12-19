@@ -60,6 +60,32 @@ This guest deliberately exits with status 42. The command-line runner propagates
 
 **Scope and limits.** This is an experimental ARMv8-A userspace CPU with a small syscall implementation for static programs. It has no dynamic linker, complete Linux environment, real filesystem, network or multi-process browser. The embedded host uses a 48 MiB input area and reserves 512 MiB of guest physical memory per instance. Use small trusted programs. Instruction and output limits do not bound host memory, time spent in a syscall or total wall time. Use a disposable worker or process with an independent timeout. Keep untrusted binaries out of this development runner.
 
+## AArch64 optimizing compiler
+
+The JIT on this development branch uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.
+
+The compiler groups two to twelve consecutive non-faulting integer instructions. It tracks the defining instruction for each input register, folds constants including MOVZ/MOVK sequences, reuses available expressions, removes dead writes and forwards adjacent results on the Wasm operand stack. A memory operation, control transfer, flag update, system register transfer or unsupported instruction ends the window. All registers are live at the boundary. The original guest operation indices, PCs and instruction charges stay intact.
+
+In a learned region with several indirect branch sites, a shared sequence of full-width PC comparisons can replace separate target lists. Each matching address branches to the ordinary checked entry. A miss returns to the host dispatcher. Hints predict a target but cannot authorize a transfer. Regions in the v2 format and the nested path layout keep their existing dispatch strategy.
+
+Build an otherwise identical baseline to check code size and run alternating measurements.
+
+```sh
+npm run build
+npm test
+npm run test:compiler
+npm run test:compiler -- -Dunoarm-compact=true
+sh scripts/engine.sh sdk -Dunoarm-optimize=false --prefix zig-out/control
+node examples/compare-compiler.mjs zig-out/control/unoarm.wasm
+sh scripts/engine.sh
+ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
+CHAIN=1 ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
+```
+
+The [integer fixture](examples/integer.S) deliberately repeats calculations. Its size comparison checks that the optimizer changes the generated module and preserves final state. Measure application speed separately. The CPU test suite compares generated code with the reference interpreter at instruction budgets and fault boundaries, checks changing branch targets, and runs seeded mixed-width programs.
+
+The optional `-Dunoarm-compact=true` selector combines consecutive immediate operations on the same destination when the width permits it. It also keeps wide constants in locals when cheaper, uses short Wasm encodings and replaces adjacent local.set / local.get pairs with local.tee. This experiment requires the optimizer. Leave it off to reproduce the regular optimizing build.
+
 ## CPU integration and verification
 
 ```sh

@@ -1539,3 +1539,33 @@ test "a64 jit optimizing compiler: shared BR, BLR and RET targets, budget and di
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }
+
+test "a64 jit optimizing compiler: mixed-width immediate chains and repeated operand" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        m.code(0x10000, &.{
+            0x9100_0420, 0x9100_0800, 0x1100_1000, // x0=x1+1+2, w0+=4
+            0xd100_0400, 0xd100_0800, // x0-=3, retain the W truncation above
+            0x9100_1002, 0x9100_0842, 0x8b02_0042, // x2=(x0+4+2)*2
+            0x9100_0443, 0x9100_0483, // overwrite with a different source
+            0x9100_0463, 0x9100_0463,
+            svc,
+        });
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..32) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[1] = 0xffff_ffff_ffff_fff0 +% @as(u64, i);
+            m.regs.x[4] = 0x1_0000_0000 + i;
+        }
+        try t.expectEqual(ms[1].runRef(64), ms[0].run(64));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}

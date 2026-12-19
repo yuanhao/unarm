@@ -13,6 +13,7 @@
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",
     "test": "node --test test/sdk.test.mjs",
+    "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",
