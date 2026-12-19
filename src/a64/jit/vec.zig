@@ -5064,11 +5064,21 @@ fn emitQdmull(e: *Emit, v: V) void {
     const b = lq + 1;
     const p = lq + 2;
     const f = lq + 3;
-    getM(e, v);
-    e.set(b);
-    e.get(a);
-    e.get(b);
-    vop(e, op_extmul[v.size][v.code]);
+    if (v.size == 1 and v.n == v.m and !v.bc) {
+        // Widen the selected half once for a square. This also avoids a
+        // wrong signed halfword self-product observed under x64 Node on M2.
+        e.get(a);
+        vop(e, op_ext[1][v.code]);
+        e.tee(b);
+        e.get(b);
+        vop(e, op_mul[2]);
+    } else {
+        getM(e, v);
+        e.set(b);
+        e.get(a);
+        e.get(b);
+        vop(e, op_extmul[v.size][v.code]);
+    }
     e.set(p);
     e.get(p);
     e.get(p);
@@ -6146,4 +6156,21 @@ test "a64 jit vec: SHA3 runs inline only while the CPU has it" {
         if (!on) try std.testing.expectEqual(@as(u64, w), m.cpu.ev.insn);
         if (!on) try std.testing.expectEqual(@as(u128, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210), m.regs.v[0]);
     };
+}
+
+test "a64 jit vec: signed halfword squares preserve saturation on both halves" {
+    const mach = @import("../machine.zig");
+    var m = try mach.Machine.init(std.testing.allocator);
+    defer m.deinit();
+    // SQDMLAL{2} v2.4s, v6.{4,8}h, v6.{4,8}h. The unselected half is zero.
+    for ([_]u32{ 0x0e6690c2, 0x4e6690c2 }, 0..) |op, half| {
+        m.code(0x10000, &.{ op, mach.svc0 });
+        m.cpu.flushAll();
+        m.regs.v[6] = @as(u128, 0x0003_fffc_7fff_8000) << @intCast(half * 64);
+        m.regs.v[2] = @bitCast([4]u32{ 0, 1, 1, 1 });
+        m.regs.fpsr = c.FPSR_IXC;
+        try std.testing.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+        try std.testing.expectEqual([4]u32{ 0x7fff_ffff, 2147352579, 33, 19 }, @as([4]u32, @bitCast(m.regs.v[2])));
+        try std.testing.expectEqual(c.FPSR_IXC | c.FPSR_QC, m.regs.fpsr);
+    }
 }
