@@ -1423,7 +1423,7 @@ test "a64 jit path: register dispatch across eight cases, short budgets and an u
     }
 }
 
-test "a64 optimizing compiler: aliases, W truncation, stack forwarding and precise exits" {
+test "a64 jit optimizing compiler: aliases, W truncation, stack forwarding and precise exits" {
     var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
     defer for (&ms) |*m| m.deinit();
     // The first window crosses the 12-op capacity. The following windows
@@ -1459,7 +1459,7 @@ test "a64 optimizing compiler: aliases, W truncation, stack forwarding and preci
     }
 }
 
-test "a64 optimizing compiler: 64 mixed-width integer programs against runRef" {
+test "a64 jit optimizing compiler: 64 mixed-width integer programs against runRef" {
     var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
     defer for (&ms) |*m| m.deinit();
     var words: [1024]u32 = undefined;
@@ -1499,6 +1499,43 @@ test "a64 optimizing compiler: 64 mixed-width integer programs against runRef" {
     }
     if (jc.enabled) {
         try t.expect(jitStats(&ms[0]).entries >= 64);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 jit optimizing compiler: shared BR, BLR and RET targets, budget and distant aliases" {
+    if (!@import("../../emu/path.zig").learns) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const start = 0x10000;
+    const distant = 0x1_0001_0000;
+    for (&ms) |*m| {
+        // Four indirect sites. Reuse the same low 32 bits for the distant
+        // target. A truncated PC match would loop instead of taking the SVC.
+        m.code(distant, &.{ 0x9101_0000, svc });
+        m.code(start, &.{
+            0x9100_0400, 0x9100_0401, 0xd61f_0160, // A -> BR x11
+            0x9100_0800, 0x9100_0402, 0xd63f_0180, // B -> BLR x12
+            0x9100_1000, 0x9100_0403, 0xd61f_01a0, // C -> BR x13
+            0x9100_2000, 0x9100_0404, 0xd65f_01c0, // D -> RET x14
+        });
+        if (jc.enabled) m.cpu.priv.jit.threshold = 768;
+    }
+    for (0..96) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = start + (i % 4) * 12;
+            m.regs.x[11] = start + (if (i < 32) @as(u64, 12) else 24);
+            m.regs.x[12] = start + 24;
+            m.regs.x[13] = if (i < 64) start + 36 else distant;
+            m.regs.x[14] = start;
+        }
+        const budget: u64 = if (i == 0) 30001 else 50 + i;
+        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }

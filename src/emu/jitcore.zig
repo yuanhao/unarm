@@ -1130,6 +1130,7 @@ pub const Region = struct {
     /// Nesting levels of the dispatch loop and of the current member's loop.
     top: u32 = 0,
     self: u32 = 0,
+    shared_targets: bool = false,
     /// v2 (`emitRegionV2` sets them): per member, its cluster (function 1 +
     /// cluster holds it) and its position in that function's `br_table`.
     cl: [max_members]u8 = undefined,
@@ -3030,6 +3031,41 @@ pub fn Jit(comptime I: type) type {
             emitMembersOf(e, cpu, rg, all[0..rg.n]);
         }
 
+        /// A64 BR, BLR and RET have already synced state and canonicalized
+        /// the destination in l_npc. Outline repeated target ladders once per
+        /// region. Only path-learned v1 regions always sync NZCV on transfers.
+        /// Avoid an extra trip around the loop for isolated jump sites.
+        fn shareTargets(e: *Emit, cpu: *Cpu, rg: *Region) bool {
+            if (!options.optimize_a64 or !path_engine.learns or path_engine.nested or
+                !@hasDecl(I, "dispatch") or e.v2 or rg.n < 3) return false;
+            var sites: usize = 0;
+            var checks: usize = 0;
+            for (0..rg.n) |i| {
+                const b = rg.block(i);
+                const all = I.ops(cpu, b);
+                const last = all[all.len - 1];
+                if (!I.indirect(last) or pathLength(b, all.len) < all.len) continue;
+                sites += 1;
+                checks += if (I.dispatch(last)) rg.n else @min(rg.n, options.jit_targets);
+            }
+            return sites > 1 and checks >= rg.n;
+        }
+
+        /// Selector -1 takes the default arm. One full-width target comparison
+        /// per member, even if every member ends in an indirect branch. Depth
+        /// 2*m leads to checkedEntry, never the precharged external entry.
+        fn sharedTargets(e: *Emit, rg: *Region) void {
+            for (0..rg.n) |m| {
+                e.get(I.l_npc);
+                e.k64(rg.block(m).pc);
+                e.op(W.i64_eq);
+                e.op(W.br_if);
+                e.uleb(@intCast(2 * m));
+            }
+            e.statInc(Jx.region_out);
+            e.brExit();
+        }
+
         /// The dispatch loop over the members in `list` (all of a v1 region, or
         /// one v2 cluster, where member list[i] has position i), from l_next.
         fn emitMembersOf(e: *Emit, cpu: *Cpu, rg: *Region, list: []const u8) void {
@@ -3038,12 +3074,19 @@ pub fn Jit(comptime I: type) type {
             e.open(W.loop, W.void_t);
             rg.top = e.nest;
             for (0..2 * k) |_| e.open(W.block, W.void_t);
+            rg.shared_targets = shareTargets(e, cpu, rg);
+            const extra: usize = @intFromBool(rg.shared_targets);
+            if (rg.shared_targets) e.open(W.block, W.void_t);
             e.get(l_next);
             e.op(W.i32_wrap);
             e.op(W.br_table);
             e.uleb(2 * k);
-            for (0..2 * k) |i| e.uleb(i);
-            e.uleb(2 * k - 1);
+            for (0..2 * k) |i| e.uleb(i + extra);
+            if (rg.shared_targets) {
+                e.uleb(0);
+                e.close();
+                sharedTargets(e, rg);
+            } else e.uleb(2 * k - 1);
             for (list) |m| {
                 e.close();
                 checkedEntry(e, rg, m);
@@ -3095,7 +3138,19 @@ pub fn Jit(comptime I: type) type {
                 }
                 // Direct region terminators already branched on every path; indirect
                 // and leaving terminators finish through memberTail + region_out.
-                if (!I.memberTail(e, rg, b, last)) {
+                if (rg.shared_targets and I.indirect(last)) {
+                    // A stable local target can go straight to its checked
+                    // entry. A misprediction falls through to the full map.
+                    if (options.jit_targets != 0 and b.jx.st < compiled and path_engine.sideIndex(b.jx.hits) == 0) {
+                        if (path_engine.prediction(b.pc, b.jx.hits)) |dest| {
+                            if (rg.memberAt(dest)) |t| e.targetIf(rg, t);
+                        }
+                    }
+                    e.k64(~@as(u64, 0));
+                    e.set(l_next);
+                    e.op(W.br);
+                    e.uleb(e.nest - rg.top);
+                } else if (!I.memberTail(e, rg, b, last)) {
                     e.statInc(Jx.region_out);
                     e.brExit();
                 }
