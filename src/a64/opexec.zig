@@ -697,6 +697,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             return .done;
         },
         .generic => return execGeneric(cpu, x, @truncate(w >> 32), imm),
+        _ => unreachable,
     }
 }
 
@@ -711,6 +712,18 @@ inline fn word(o: [*]const Op) u64 {
     return @as(*const u64, @ptrCast(o)).*;
 }
 
+// Statistics use logical handlers even when one dispatch covers several
+// slots. op_hist[144..150] is reserved below tier.Ar.base.
+inline fn countOp(cpu: *Cpu, comptime h: H) void {
+    if (!kwemu.stats_on) return;
+    cpu.priv.stats.op_hist[@intFromEnum(h)] += 1;
+    const g = &cpu.priv.stats.jit.hb_gen;
+    if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
+}
+inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
+    if (kwemu.stats_on) cpu.priv.stats.op_hist[144 + index] += 1;
+}
+
 /// Run the ops from `o0` until one does not return .cont. A block of `n`
 /// instructions that branches back to its own start (pc0) runs again
 /// here, each pass charged to `left0` while it covers the pass, no
@@ -718,23 +731,68 @@ inline fn word(o: [*]const Op) u64 {
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
 pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64) Exit {
-    @setEvalBranchQuota(10000);
+    @setEvalBranchQuota(180000);
     var left = left0;
     var o = o0;
+    const P = @import("plan.zig");
     var w = word(o);
     // One central dispatch (a plain loop around the switch); see kwemu.md.
     // What follows an op that does not continue is outside the switch, so
-    // `inline else` does not copy it into every kind that can leave
+    // inlining handlers does not copy it into every kind that can leave
     // (a64/performance.md, Rejected designs: the smaller function runs cold
     // code 4-8% faster).
     while (true) {
-        const r: Next = switch (@as(H, @enumFromInt(@as(u8, @truncate(w))))) {
-            inline else => |h| blk: {
-                if (kwemu.stats_on) {
-                    cpu.priv.stats.op_hist[@intFromEnum(h)] += 1;
-                    const g = &cpu.priv.stats.jit.hb_gen;
-                    if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
+        groupStat(cpu, 0);
+        const r: Next = switch (@as(u8, @truncate(w))) {
+            inline P.cmp_i, P.cmp_r => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                countOp(cpu, if (id == P.cmp_i) .adds_i else .adds_rr);
+                countOp(cpu, .bcond_x);
+                groupStat(cpu, 1);
+                groupStat(cpu, 2);
+                groupStat(cpu, 4);
+                // The decoder shifted W operands to bits 63:32. Subtraction
+                // gives C when no borrow occurred. The sign of a - b differs
+                // from a on signed overflow if a and b have opposite signs.
+                const width = if (id == P.cmp_i) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
+                const a = slot(x, w, 2).* << width;
+                const b = if (id == P.cmp_i) ~o[0].imm else slot(x, w, 3).* << width;
+                const diff = a -% b;
+                const nz = logicFlags(diff);
+                const cy = @as(u32, @intFromBool(a >= b)) << 29;
+                const ov = @as(u32, @intCast(((a ^ b) & (a ^ diff)) >> 63)) << 28;
+                nzcvPtr(x).* = nz | cy | ov;
+                o += 1;
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
+            },
+            inline P.kinds...P.kinds + P.pairs.len - 1 => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                const pair = P.pairs[id - P.kinds];
+                groupStat(cpu, 1);
+                countOp(cpu, pair[0]);
+                const r0 = doOp(pair[0], w, o, x, cpu, end_pc);
+                if (r0 != .cont) break :blk r0;
+                o += 1;
+                groupStat(cpu, 2);
+                countOp(cpu, pair[1]);
+                if ((pair[0] == .adds_rr or pair[0] == .adds_i) and pair[1] == .bcond_x) groupStat(cpu, 4);
+                const r1 = doOp(pair[1], word(o), o, x, cpu, end_pc);
+                if (pair[1] == .adds_rr or pair[1] == .adds_i or pair[1] == .ands_i) {
+                    const id1 = @intFromEnum(o[0].h);
+                    if ((id1 >= P.kinds and id1 < P.kinds + 3) or id1 >= P.cmp_i) {
+                        o += 1;
+                        groupStat(cpu, 3);
+                        countOp(cpu, .bcond_x);
+                        if (pair[1] == .adds_rr or pair[1] == .adds_i) groupStat(cpu, 4);
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
+                    }
                 }
+                break :blk r1;
+            },
+            else => unreachable,
+            inline 0...P.kinds - 1 => |id| blk: {
+                const h: H = @enumFromInt(id);
+                countOp(cpu, h);
                 if (@import("kwemu_options").runs and !kwemu.stats_on and
                     (h == .ldp64 or h == .stp64 or h == .mov))
                 {

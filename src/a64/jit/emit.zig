@@ -309,7 +309,11 @@ pub const l_e = cm.l_e;
 pub const l_region = cm.l_region;
 
 pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
-    return cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+    const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+    // Nursery tags only guide interpreter dispatch. Recover the exact
+    // instruction stream before any compiler consumer or tenured copy.
+    if (@import("kwemu_options").pairs and b.op < cpu.priv.nursery) @import("../plan.zig").expand(items);
+    return items;
 }
 
 /// Arena slots of a block: its ops, then its raw words (tier.Blocks).

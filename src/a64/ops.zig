@@ -208,6 +208,10 @@ pub const H = enum(u8) {
     /// anything else: the reference interpreter on the raw word (d..g as a
     /// u32), pc = imm
     generic,
+    // Only the decoded cache may hold other values. plan.zig encodes
+    // the first handler and its successor without changing any operands.
+    // The JIT expands these tags before reading a block.
+    _,
 };
 
 /// One decoded instruction (16 bytes; ops.zig's fields above).

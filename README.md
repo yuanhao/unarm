@@ -60,6 +60,25 @@ This guest deliberately exits with status 42. The command-line runner propagates
 
 **Scope and limits.** This is an experimental ARMv8-A userspace CPU with a small syscall implementation for static programs. It has no dynamic linker, complete Linux environment, real filesystem, network or multi-process browser. The embedded host uses a 48 MiB input area and reserves 512 MiB of guest physical memory per instance. Use small trusted programs. Instruction and output limits do not bound host memory, time spent in a syscall or total wall time. Use a disposable worker or process with an independent timeout. Keep untrusted binaries out of this development runner.
 
+## Decoded instruction groups
+
+The experimental interpreter on this branch recognizes common pairs of adjacent ARM64 operations when it first decodes a block. For example, two loads can share one dispatch. A flag-setting second instruction can also include a following conditional exit. No Wasm module is generated for a group. This works in decoded mode and while JIT mode waits for a block to get hot.
+
+The [dispatch table](src/a64/plan.zig) uses operation kinds only. Each instruction retains its 16-byte slot, operands and original position. A fault or a code write stops execution at its own instruction. The JIT restores ordinary handler bytes before compiling. This keeps the block validation rules, compilation threshold and CPU ABI unchanged.
+
+Build a control with the same compiler and use the paired benchmark to isolate decoded execution.
+
+```sh
+npm run build
+sh scripts/engine.sh
+sh scripts/engine.sh sdk -Dunoarm-pairs=false --prefix zig-out/decoded-control
+ROUNDS=8 STEPS=50000000 npm run bench:decoded -- zig-out/decoded-control/unoarm.wasm
+```
+
+The benchmark alternates run order on five guest programs after a warm-up. It checks registers, status, instruction counts and output at the same budget with the JIT off. A negative elapsed change means the grouped interpreter took less time. Use the full guest to measure application startup separately.
+
+With `-Dkwemu-stats=true`, the harness prints logical operation counts and a separate `[unoarm-dispatch]` line. The extra counters occupy `op_hist[144..149]` in the Zig half-open range convention. They count dispatches, groups entered, second and third operations reached, and additions or subtractions with flags followed by a conditional side exit in a group. A group can stop after its first operation. The existing `-Dkwemu-fuse` shortcut runs only with statistics disabled. Use uninstrumented builds for timing.
+
 ## AArch64 optimizing compiler
 
 The JIT on this development branch uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.

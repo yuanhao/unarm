@@ -123,6 +123,7 @@ pub const Blocks = struct {
             o[n] = .{ .h = .goto, .imm = cur };
             n += 1;
         }
+        if (@import("kwemu_options").pairs) @import("plan.zig").plan(o[0..n]);
         // Volatile: a plain copy loop becomes a memcpy call (an import).
         const words: [*]volatile u32 = @ptrCast(arena + start + n);
         for (0..ninsn) |k| words[k] = raw[k];
