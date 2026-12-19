@@ -2550,6 +2550,18 @@ pub fn Jit(comptime I: type) type {
             rg.idx[0] = blockIndex(cpu, b);
             const size = appendPath(cpu, b, &rg, limit);
             if (rg.n < 3 or size < 16) return false;
+            // Only spend early compilation on paths that have actually
+            // accumulated useful work. A long block exiting after one
+            // op otherwise gets the credit for its entire untaken tail.
+            var useful: u64 = 0;
+            const threshold = cpu.priv.jit.threshold;
+            for (0..rg.n) |i| {
+                const node = rg.block(i);
+                const n = @max(1, node.ninsn);
+                const active = path_engine.prefix(node.jx.hits, n);
+                useful += @as(u64, heatOf(cpu, node)) * active / n;
+            }
+            if (useful < threshold / 2) return false;
             if (!path_engine.selective) return true;
             // Spend the early compile only on an observed register jump
             // inside the path or a closed loop. Leave other paths eligible
@@ -2579,7 +2591,12 @@ pub fn Jit(comptime I: type) type {
                 freeSlot(cpu, i, .grow);
                 st.grows += 1;
             }
-            if (path_engine.learns) _ = appendPath(cpu, b, rg, limit);
+            if (path_engine.learns) {
+                _ = appendPath(cpu, b, rg, limit);
+                // Keep an observed path or grown region together. Skip
+                // speculative successors until a hot exit warrants growth.
+                if (rg.n >= 2) return;
+            }
             pageWarm(cpu, b, rg, limit);
             var q: usize = 0;
             while (q < rg.n and rg.n < limit) : (q += 1) {
