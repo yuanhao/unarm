@@ -15,6 +15,7 @@
     "test": "node --test test/sdk.test.mjs",
     "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
+    "bench:compiler": "sh scripts/measure-codegen.sh",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",
     "start": "node scripts/serve.mjs"
