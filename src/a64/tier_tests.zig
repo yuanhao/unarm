@@ -1942,3 +1942,70 @@ test "a64 tier: decoded window keeps promoted copies when recycling their origin
     try expectEv(&m, mach.EV_SYSCALL, m.run(2));
     try t.expectEqual(@as(u64, 2), m.regs.x[0]);
 }
+
+test "a64 tier: decoded load feeds CMP without hiding faults, aliases or narrow extensions" {
+    if (!options.pairs or options.a64_ref) return error.SkipZigTest;
+    const plan = @import("plan.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const pc = 0x100000;
+    const data = 0x200000;
+    for ([_]*Machine{ &m, &ref }) |cpu| cpu.mapData(data, 1);
+    // LDR X0, LDR W0, LDRSW X0, LDRB W0 and LDRSB X0, all from X1.
+    for ([_]u32{ A.ldrx(0, 1, 0), 0xb9400020, 0xb9800020, 0x39400020, 0x39800020 }) |load| {
+        // CMP X0, #7 / W0, #7 / X0, X2 / X0, X0.
+        for ([_]u32{ A.subsi(31, 0, 7), 0x71001c1f, 0xeb02001f, 0xeb00001f }) |cmp| {
+            const words = [_]u32{ load, cmp, A.bcond(0, 2), A.addi(3, 3, 1), A.svc };
+            m.code(pc, &words);
+            ref.code(pc, &words);
+            const block = try m.cpu.lookupIn(tier.Blocks, pc);
+            if (jc.enabled) block.jx.st = jc.never;
+            const first = m.cpu.opArena(ops.Op)[m.cpu.opIndex(block.op)];
+            const tag = @intFromEnum(first.h);
+            try t.expect(tag >= plan.forwarded and tag < plan.cmp_i);
+            for ([_]u64{ 7, 0x80000000800000ff, 0xffffffffffffff80 }) |value| {
+                for ([_]u64{ data, data + 4096 }) |addr| {
+                    for (1..7) |budget| {
+                        for ([_]*Machine{ &m, &ref }) |cpu| {
+                            std.mem.writeInt(u64, cpu.at(data)[0..8], value, .little);
+                            cpu.regs = .{};
+                            cpu.regs.pc = pc;
+                            cpu.regs.x[0] = 123;
+                            cpu.regs.x[1] = addr;
+                            cpu.regs.x[2] = value;
+                            cpu.cpu.icount = 0;
+                        }
+                        try t.expectEqual(ref.runRef(budget), m.run(budget));
+                        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+                        if (addr != data) try t.expectEqual(addr, m.cpu.ev.addr);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a64 tier: decoded load forwarding requires a dependency and expands to the original instructions" {
+    const plan = @import("plan.zig");
+    for (plan.loads) |h| {
+        for ([_]ops.H{ .adds_i, .adds_rr }) |kind| {
+            for ([_]u8{ 2, 3 }) |input| {
+                var items = [_]ops.Op{
+                    .{ .h = h, .a = 2, .b = 4, .imm = 8 },
+                    .{ .h = kind, .a = ops.zr, .b = input, .c = 5, .e = 1, .g = 1 },
+                    .{ .h = .bcond_x, .imm = 0x1040 },
+                    .{ .h = .goto, .imm = 0x100c },
+                };
+                const original = items;
+                plan.plan(&items);
+                const tag = @intFromEnum(items[0].h);
+                try t.expectEqual(input == 2, tag >= plan.forwarded and tag < plan.cmp_i);
+                plan.expand(&items);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&original), std.mem.asBytes(&items));
+            }
+        }
+    }
+}

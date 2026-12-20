@@ -174,7 +174,11 @@ comptime {
         @compileError("missing flag group");
     for (pairs[0..3]) |p| if (p[1] != .bcond_x) @compileError("missing conditional exit");
 }
-pub const cmp_i = kinds + pairs.len;
+// A load can feed the left operand of a subsequent CMP directly.
+// Each load has two tags, one for each comparison operand form.
+pub const loads = [_]H{ .ldr64_i, .ldr32_i, .ldr8_i };
+pub const forwarded = kinds + pairs.len;
+pub const cmp_i = forwarded + 2 * loads.len;
 pub const cmp_r = cmp_i + 1;
 /// Only newly decoded, nonempty blocks. A pair still occupies both
 /// original slots. At a stop, the cursor points at the exact faulting
@@ -187,14 +191,27 @@ pub fn plan(items: []ops.Op) void {
         var t = tags[prev][cur];
         if (t == kinds and first.a == ops.zr and first.e == 1) t = cmp_i;
         if (t == kinds + 1 and first.a == ops.zr and first.g & 1 != 0) t = cmp_r;
+        if (t >= cmp_i and i >= 2) {
+            const load = &items[i - 2];
+            if (load.a == first.b and load.a != ops.zr) {
+                const producer = original[@intFromEnum(load.h)];
+                inline for (loads, 0..) |h, k| {
+                    if (producer == @intFromEnum(h)) load.h = @enumFromInt(forwarded + 2 * k + (t - cmp_i));
+                }
+            }
+        }
         first.h = @enumFromInt(t);
         prev = cur;
     }
 }
 const original = blk: {
-    var base: [kinds + pairs.len + 2]u8 = undefined;
+    var base: [cmp_r + 1]u8 = undefined;
     for (0..kinds) |i| base[i] = i;
     for (pairs, 0..) |pair, k| base[kinds + k] = @intFromEnum(pair[0]);
+    for (loads, 0..) |h, k| {
+        base[forwarded + k * 2] = @intFromEnum(h);
+        base[forwarded + k * 2 + 1] = @intFromEnum(h);
+    }
     base[cmp_i] = @intFromEnum(H.adds_i);
     base[cmp_r] = @intFromEnum(H.adds_rr);
     break :blk base;

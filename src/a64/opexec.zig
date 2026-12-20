@@ -512,8 +512,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             return .cont;
         },
         .ldr8_i, .ldr16_i, .ldr32_i, .ldr64_i => {
-            const v = ld(Width(h), cpu, slot(x, w, 2).* +% imm) orelse return .fault;
-            slot(x, w, 1).* = if (h == .ldr64_i) v else ext(v, w);
+            slot(x, w, 1).* = loadImmediate(h, cpu, x, w, imm) orelse return .fault;
             return .cont;
         },
         .ldr8_w, .ldr16_w, .ldr32_w, .ldr64_w => {
@@ -707,6 +706,25 @@ fn sdiv(sf: bool, a: u64, b: u64) u64 {
     return @import("dp_reg.zig").sdiv(sf, a, b);
 }
 
+inline fn loadImmediate(comptime h: H, cpu: *Cpu, x: [*]u64, w: u64, imm: u64) ?u64 {
+    const v = ld(Width(h), cpu, slot(x, w, 2).* +% imm) orelse return null;
+    return if (h == .ldr64_i) v else ext(v, w);
+}
+
+inline fn compare(comptime immediate: bool, x: [*]u64, left: u64, w: u64, o: [*]const Op) void {
+    // The decoder shifted W operands to bits 63:32. Subtraction
+    // gives C when no borrow occurred. The sign of a - b differs
+    // from a on signed overflow if a and b have opposite signs.
+    const width = if (immediate) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
+    const a = left << width;
+    const b = if (immediate) ~o[0].imm else slot(x, w, 3).* << width;
+    const diff = a -% b;
+    const nz = logicFlags(diff);
+    const cy = @as(u32, @intFromBool(a >= b)) << 29;
+    const ov = @as(u32, @intCast(((a ^ b) & (a ^ diff)) >> 63)) << 28;
+    nzcvPtr(x).* = nz | cy | ov;
+}
+
 /// The first 8 bytes of an op in one load.
 inline fn word(o: [*]const Op) u64 {
     return @as(*const u64, @ptrCast(o)).*;
@@ -751,17 +769,27 @@ pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u
                 groupStat(cpu, 1);
                 groupStat(cpu, 2);
                 groupStat(cpu, 4);
-                // The decoder shifted W operands to bits 63:32. Subtraction
-                // gives C when no borrow occurred. The sign of a - b differs
-                // from a on signed overflow if a and b have opposite signs.
-                const width = if (id == P.cmp_i) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
-                const a = slot(x, w, 2).* << width;
-                const b = if (id == P.cmp_i) ~o[0].imm else slot(x, w, 3).* << width;
-                const diff = a -% b;
-                const nz = logicFlags(diff);
-                const cy = @as(u32, @intFromBool(a >= b)) << 29;
-                const ov = @as(u32, @intCast(((a ^ b) & (a ^ diff)) >> 63)) << 28;
-                nzcvPtr(x).* = nz | cy | ov;
+                compare(id == P.cmp_i, x, slot(x, w, 2).*, w, o);
+                o += 1;
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
+            },
+            inline P.forwarded...P.cmp_i - 1 => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                const load = P.loads[(id - P.forwarded) / 2];
+                const immediate = (id - P.forwarded) & 1 == 0;
+                groupStat(cpu, 1);
+                countOp(cpu, load);
+                const value = loadImmediate(load, cpu, x, w, o[0].imm) orelse break :blk .fault;
+                // Commit first. The register RHS may name this same
+                // register. A load fault returns with o still on the load.
+                slot(x, w, 1).* = value;
+                o += 1;
+                groupStat(cpu, 2);
+                countOp(cpu, if (immediate) .adds_i else .adds_rr);
+                compare(immediate, x, value, word(o), o);
+                groupStat(cpu, 3);
+                groupStat(cpu, 4);
+                countOp(cpu, .bcond_x);
                 o += 1;
                 break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
             },
