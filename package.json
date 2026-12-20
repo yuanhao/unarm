@@ -16,6 +16,7 @@
     "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
     "bench:decoded": "node examples/measure-decoded.mjs",
+    "bench:translations": "sh scripts/measure-translations.sh",
     "bench:compiler": "sh scripts/measure-codegen.sh",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //! kwemu: the guest CPU emulator as a freestanding library implementing
-//! include/kw_emu.h. No allocator and no global mutable state: everything
-//! lives in the caller's `struct kw_cpu` (KW_CPU_SIZE bytes) and
-//! `struct kw_regs`.
+//! include/kw_emu.h. Per-CPU state lives in the caller's `struct kw_cpu`
+//! (KW_CPU_SIZE bytes) and `struct kw_regs`. Shared instruction-cache
+//! notifications are described in a64/tier.zig.
 //!
 //! MMU: walks Sv48-layout page tables straight out of linear memory
 //! (`phys_base + pa`), like hardware, and caches successful translations in
@@ -35,8 +35,9 @@ pub const Event = extern struct {
 const page_shift = 12;
 const page_size: u64 = 1 << page_shift;
 const page_mask: u64 = page_size - 1;
-/// Exec TLB sets.
-const tlb_bits = 8;
+/// Each set caches two instruction translations. The active-set bitmap
+/// lets a context switch clear only the sets filled since the last flush.
+const tlb_bits = 10;
 const tlb_n = 1 << tlb_bits;
 /// Data TLB entries (read and write each). The JIT derives its index mask
 /// from the array length.
@@ -145,7 +146,11 @@ const nblocks = block_ways * nsets;
 // KW_CPU_SIZE, table layout, alignment, and every JIT field offset intact.
 pub const learn_exit = @import("kwemu_options").learn_exit;
 const hint_bytes = if (learn_exit) 256 * 1024 else 0;
-const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
+// Exchange a whole number of 16-byte arena slots for the larger table
+// and its fill bitmap. The CPU size and JIT state offset stay fixed.
+const XSets = [tlb_n / 64]u64;
+const exec_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XSets)) / @sizeOf(Slot);
+const nops = 448 * 1024 - exec_extra_ops - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -365,6 +370,7 @@ const Priv = extern struct {
     dlog: DLog,
     wrmap: WRmap,
     tlb_x: [2 * tlb_n]XTlb,
+    active_x: XSets,
     marks: [nmarks]Mark,
     blocks: [nblocks]Block,
     /// Per set: the way the next new block replaces.
@@ -445,9 +451,18 @@ pub const Cpu = extern struct {
         }
         d.n = 0;
         const x: [*]volatile XTlb = &self.priv.tlb_x;
-        for (0..2 * tlb_n) |i| {
-            x[i].tag = invalid_tag;
-            x[i].gen = 0;
+        // Mark a set on every fill. A range flush may leave a redundant
+        // bit, but only a full flush clears bits, after clearing both ways.
+        for (&self.priv.active_x, 0..) |*word, n| {
+            var bits = word.*;
+            while (bits != 0) : (bits &= bits - 1) {
+                const first = 2 * (64 * n + @ctz(bits));
+                inline for (0..2) |way| {
+                    x[first + way].tag = invalid_tag;
+                    x[first + way].gen = 0;
+                }
+            }
+            word.* = 0;
         }
         if (jc.enabled) jc.clearXfer(self);
         if (rmap_check) self.rmapCheck();
@@ -641,6 +656,7 @@ pub const Cpu = extern struct {
             },
             .exec => {
                 const x = self.priv.tlb_x[2 * i ..][0..2];
+                self.priv.active_x[i / 64] |= @as(u64, 1) << @intCast(i % 64);
                 if (x[0].tag != invalid_tag) x[1] = x[0];
                 x[0] = .{ .tag = vpn, .add = add, .gen = self.newGen() };
             },
@@ -1326,6 +1342,9 @@ pub fn cpuInit(cpu: *Cpu) void {
     cpu.priv.gen = 1;
     cpu.priv.nursery = nops - ten_default;
     cpu.priv.ten_mask = ten_default - 1;
+    // The all-zero initial tags could be mistaken for virtual page zero.
+    const active: [*]volatile u64 = &cpu.priv.active_x;
+    for (0..cpu.priv.active_x.len) |i| active[i] = std.math.maxInt(u64);
     cpu.priv.dlog.n = dlog_len + 1; // every entry may hold anything
     cpu.flushAll();
     cpu.resetCache();

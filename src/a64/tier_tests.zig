@@ -1846,3 +1846,33 @@ test "a64 tier: decoded page log covers a full ring from two CPUs and a gap in t
     try expectEv(&m, mach.EV_SYSCALL, m.run(20));
     try t.expect(before != m.cpu.execGenOf(keep));
 }
+
+test "a64 tier: decoded instruction translations survive separate sets and clear both ways on a switch" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    // Address zero must not hit a zero-initialized tag.
+    m.regs.pc = 0;
+    try expectEv(&m, mach.EV_FAULT, m.run(12));
+    // Three addresses collided in the old set. The last two test bit 63
+    // of the last word in the set bitmap, in both ways.
+    const sites = [_]u64{ 0, 0x100000, 0x200000, 0x3ff000, 0x7ff000, 0x40000, 0x3f000 };
+    for (sites) |pc| m.code(pc, &.{ A.nop, A.svc });
+    for (sites) |pc| {
+        m.regs.pc = pc;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(12));
+    }
+    for (sites) |pc| try t.expect(m.cpu.execGenOf(pc) != 0);
+    m.cpu.flushRange(0x3ff000, 0x400000);
+    try t.expectEqual(@as(u64, 0), m.cpu.execGenOf(0x3ff000));
+    try t.expect(m.cpu.execGenOf(0x7ff000) != 0);
+    for (0..2) |_| {
+        kwemu.setPgd(m.cpu, m.root);
+        for (sites) |pc| try t.expectEqual(@as(u64, 0), m.cpu.execGenOf(pc));
+        for (sites) |pc| {
+            m.regs.pc = pc;
+            try expectEv(&m, mach.EV_SYSCALL, m.run(12));
+        }
+    }
+}

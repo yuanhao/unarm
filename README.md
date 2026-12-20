@@ -119,6 +119,21 @@ The shared log holds 64 atomic words (512 bytes) outside the CPU structure. A 40
 
 Run `npm run test:compiler` for the targeted alias, missed-history and unmapped-address tests. Run `npm run test:cpu` for the full suite including a second native thread modifying instructions while the first CPU is running. Use an SMP build to measure this in an application. A single-CPU microbenchmark has no remote changes to process.
 
+### Instruction translations and process switches
+
+The CPU caches executable mappings in a two-way instruction TLB. Each set has two possible page translations. The previous 256 sets could hold 512 pages. This branch uses 1,024 sets for 2,048 pages. Both the interpreter and generated Wasm check the current mapping generation before entering a cached block. The permission checks stay the same.
+
+Each fill marks one bit for the set. A full flush walks that bitmap, clears both ways in every marked set, then resets its bits. A range flush can leave extra bits, which only cause redundant clears. Initialization sets every bit before the first full flush, since all-zero memory would otherwise look like a mapping for virtual page zero. The 48 KiB of extra translations and 128-byte bitmap use 3,080 slots from the decoded instruction arena. The public CPU size stays at 9 MiB. Use a fresh guest or snapshots made with the same build because the internal offsets of cached blocks have changed.
+
+To isolate mapping conflicts, save the previous SDK Wasm from the control checkout, then run these commands on this branch.
+
+```sh
+npm run build
+ROUNDS=10 npm run bench:translations -- /path/to/control/unoarm.wasm
+```
+
+The [three-page loop](examples/translations.S) executes the same eight instructions per lap except on the last lap. Spacing the pages by 64 KiB gives each a different set. Spacing them by 1 MiB maps all three pages to one two-way set in the previous engine. Each layout runs in decoded mode and JIT mode. The test checks the final sum, exact retired instruction count, all exposed registers, status and output, then reports paired elapsed changes after a warm-up. Negative values mean less elapsed time. The conflict layout deliberately isolates one cost. Measure application startup separately.
+
 ## CPU integration and verification
 
 ```sh
