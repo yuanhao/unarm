@@ -2101,3 +2101,68 @@ test "a64 tier: decoded eviction remembers a costly branch once and rechecks cha
         try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, pc)).ninsn);
     }
 }
+
+test "a64 tier: decoded taken paths preserve both edges, fault PCs, budgets and compact entries" {
+    if (!kwemu.predecode or !@import("../emu/path.zig").learns or options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    const branches = [_]u32{ A.cbz(1, 79), A.bcond(0, 79), 0x36000000 | (79 << 5) | 1 };
+    for (branches) |inst| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        var ref = try Machine.init(t.allocator);
+        defer ref.deinit();
+        if (m.cpu.priv.jit.threshold == jc.never) return error.SkipZigTest;
+        m.cpu.priv.jit.threshold = 131072;
+        var code = [_]u32{A.addi(0, 0, 1)} ** 96;
+        code[0] = A.subsi(31, 1, 0);
+        code[1] = inst;
+        code[41] = A.svc;
+        code[81] = A.ldrx(2, 3, 0);
+        code[95] = A.svc;
+        m.code(pc, &code);
+        ref.code(pc, &code);
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(@as(u16, 42), b.ninsn);
+        for (0..8) |_| {
+            m.regs.pc = pc;
+            m.regs.x[1] = 0;
+            m.regs.x[3] = pc;
+            try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+        }
+        m.cpu.resetNursery();
+        try t.expectEqual(@as(u8, 128 | 2), b.exit_hint);
+        _ = try m.cpu.lookupIn(tier.Blocks, pc + 41 * 4);
+        const hot = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(@as(u16, 18), hot.ninsn);
+        try t.expectEqual(pc + 80 * 4, tier.pcAt(m.cpu, hot, 2));
+        try t.expect(tier.Blocks.validate(m.cpu, hot, hot.host, hot.op));
+        std.mem.writeInt(u32, m.at(pc + 80 * 4)[0..4], A.nop, .little);
+        try t.expect(!tier.Blocks.validate(m.cpu, hot, hot.host, hot.op));
+        std.mem.writeInt(u32, m.at(pc + 80 * 4)[0..4], code[80], .little);
+        for (0..3) |stage| {
+            if (stage == 1) hot.jx.st = 1;
+            for ([_]u64{ 0, 1 }) |x1| {
+                for ([_]u64{ pc, 0 }) |addr| {
+                    for ([_]u64{ 1, 2, 3, 4, 17, 18, 19, 42, 100 }) |budget| {
+                        for ([_]*Machine{ &m, &ref }) |cur| {
+                            cur.regs = .{};
+                            cur.regs.pc = pc;
+                            cur.regs.x[1] = x1;
+                            cur.regs.x[3] = addr;
+                            cur.cpu.icount = 0;
+                        }
+                        try t.expectEqual(ref.runRef(budget), m.run(budget));
+                        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+                    }
+                }
+            }
+            if (stage == 0) try t.expect(@import("../emu/path.zig").stable(hot.jx.hits));
+            if (stage == 1) {
+                try t.expect(hot.jx.st >= jc.compiled);
+                try t.expectEqual(@as(u16, 2), hot.ninsn);
+                try t.expectEqual(pc + 80 * 4, hot.end_pc);
+            }
+        }
+    }
+}

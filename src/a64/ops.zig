@@ -273,9 +273,29 @@ pub fn sideExit(h: H) ?H {
         else => null,
     };
 }
+/// A frequently taken forward branch can keep its target in the
+/// block. Invert the test and leave through the old fall-through if
+/// the prediction fails. Store the skipped byte count in unused f:g
+/// so guard validation, precise faults and the JIT all see the same PC.
+pub fn followTaken(d: *Decoded, kind: H, next: u64) u64 {
+    const target = d.imm;
+    const invert: u64 = switch (kind) {
+        .bcond_x => 0xffff,
+        .cbz_x => 1,
+        .tbz_x => 0x100,
+        else => unreachable,
+    };
+    std.debug.assert(target > next and target - next < 4096);
+    d.lo = ((d.lo & ~@as(u64, 0xff)) | @intFromEnum(kind)) ^ (invert << 32) ^ ((target - next) << 48);
+    d.imm = next;
+    return target;
+}
+
 /// pc of the instruction after `o` (at pc) in block order.
 pub inline fn nextPc(o: Op, pc: u64) u64 {
-    return if (o.h == .b_f or o.h == .bl_f) o.imm else pc +% 4;
+    if (o.h == .b_f or o.h == .bl_f) return o.imm;
+    if (isSide(o.h)) return pc +% 4 +% (@as(u64, o.f) | @as(u64, o.g) << 8);
+    return pc +% 4;
 }
 
 /// Bit i set = ConditionHolds(cond) for NZCV = i (N = bit 3 ... V = bit 0).

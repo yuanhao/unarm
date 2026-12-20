@@ -327,13 +327,16 @@ pub fn compactTrace(cpu: *Cpu, b: *Block, k: usize) void {
     const branch_op = &items[k - 1];
     // The branch is still evaluated. If the prediction fails the
     // normal lookup starts at its exact architectural fall-through.
+    // Resolve the continuation before removing the side-exit tag.
+    // The decoded path may follow the original taken destination.
+    const continuation = tier.pcAt(cpu, b, k);
     branch_op.h = switch (branch_op.h) {
         .bcond_x => .bcond,
         .cbz_x => .cbz,
         .tbz_x => .tbz,
         else => return,
     };
-    b.end_pc = tier.pcAt(cpu, b, k);
+    b.end_pc = continuation;
     // Keep the instruction guard adjacent to the shortened stream.
     // Forward order also handles an overlapping raw-word copy.
     const raw: [*]const u32 = @ptrCast(items.ptr + b.n);

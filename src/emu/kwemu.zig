@@ -219,7 +219,7 @@ pub const Block = extern struct {
     /// Ops (incl. a trailing `goto` when the block does not end in a jump).
     n: u8,
     /// Previous one-based side exit while the nursery copy is gone.
-    /// A hint may end a new decode at an actual conditional branch.
+    /// Bit 7 permits a stable forward edge to continue at the target.
     exit_hint: u8 = 0,
     /// Guest instructions.
     ninsn: u16,

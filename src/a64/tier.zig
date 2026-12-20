@@ -44,7 +44,9 @@ comptime {
 pub inline fn exitHint(n: u16, observation: u32) u8 {
     if (!path_engine.learns) return 0;
     const k = path_engine.sideIndex(observation);
-    return if (k != 0 and k + 16 <= n) @intCast(k) else 0;
+    if (k == 0 or k + 16 > n) return 0;
+    // The top bit only permits a different layout on a fresh decode.
+    return @as(u8, @intCast(k)) | if (path_engine.stable(observation)) @as(u8, 128) else 0;
 }
 const page_mask: u64 = 0xfff;
 
@@ -98,6 +100,7 @@ pub const Blocks = struct {
         var cur = pc;
         var end = false;
         var mask: u64 = 0;
+        var followed: ?ops.H = null;
         const stop: usize = if (kwemu.learn_exit) cpu.priv.stop_hint[hintIndex(pc)] ^ 63 else 63;
         while (n < max_block) {
             const inst = Cpu.hostRead(u32, page + (cur & page_mask));
@@ -113,9 +116,16 @@ pub const Blocks = struct {
             // without a lookup (see `run`).
             if (end and n + 1 < max_block and n != stop) {
                 if (ops.sideExit(d.h())) |hx| {
-                    // Even an obsolete hint can only keep this real
-                    // conditional branch in its ordinary terminal form.
-                    if (d.imm != pc and n + 1 != hint) {
+                    // A hint only selects a layout. Check the current
+                    // opcode and keep both successors reachable. Never
+                    // decode across a page or repeat a backwards edge.
+                    if (n + 1 == (hint & 127) and hint & 128 != 0 and
+                        d.imm > next and d.imm & ~page_mask == vpage and d.imm != pc and next & page_mask != 0)
+                    {
+                        cur = ops.followTaken(&d, hx, next);
+                        followed = hx;
+                        end = false;
+                    } else if (d.imm != pc and n + 1 != (hint & 127)) {
                         d.lo = (d.lo & ~@as(u64, 0xff)) | @intFromEnum(hx);
                         end = false;
                     }
@@ -142,7 +152,12 @@ pub const Blocks = struct {
             o[n] = .{ .h = .goto, .imm = cur };
             n += 1;
         }
-        if (@import("kwemu_options").pairs) @import("plan.zig").plan(o[0..n]);
+        if (@import("kwemu_options").pairs) {
+            @import("plan.zig").plan(o[0..n]);
+            // Keep the side-exit tag visible to nextPc during validation
+            // and fault recovery, even when it could lead a dispatch pair.
+            if (followed) |h| o[(hint & 127) - 1].h = h;
+        }
         // Volatile: a plain copy loop becomes a memcpy call (an import).
         const words: [*]volatile u32 = @ptrCast(arena + start + n);
         for (0..ninsn) |k| words[k] = raw[k];
