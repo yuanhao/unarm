@@ -33,6 +33,19 @@ const Block = kwemu.Block;
 const Regs = c.Regs;
 
 pub const max_block = 64;
+comptime {
+    std.debug.assert(max_block + 1 <= std.math.maxInt(u8));
+}
+
+/// Read the last observed side exit only when the decoded copy expires.
+/// Retain the usual block length unless a substantial suffix was skipped.
+/// A shortened block ends at a terminator. If it expires without a new
+/// early exit, its next decode can grow to full length again.
+pub inline fn exitHint(n: u16, observation: u32) u8 {
+    if (!path_engine.learns) return 0;
+    const k = path_engine.sideIndex(observation);
+    return if (k != 0 and k + 16 <= n) @intCast(k) else 0;
+}
 const page_mask: u64 = 0xfff;
 
 // A hint requests a legal terminator at one position. No instruction,
@@ -71,6 +84,10 @@ pub const Blocks = struct {
     }
 
     pub fn decode(cpu: *Cpu, b: *Block, pc: u64, host: u64) void {
+        decodeWithHint(cpu, b, pc, host, 0);
+    }
+
+    pub fn decodeWithHint(cpu: *Cpu, b: *Block, pc: u64, host: u64, hint: u8) void {
         const start: u32 = @intCast(cpu.priv.ops_used);
         const arena = cpu.opArena(Op);
         const o = arena[start..][0 .. max_block + 1];
@@ -96,7 +113,9 @@ pub const Blocks = struct {
             // without a lookup (see `run`).
             if (end and n + 1 < max_block and n != stop) {
                 if (ops.sideExit(d.h())) |hx| {
-                    if (d.imm != pc) {
+                    // Even an obsolete hint can only keep this real
+                    // conditional branch in its ordinary terminal form.
+                    if (d.imm != pc and n + 1 != hint) {
                         d.lo = (d.lo & ~@as(u64, 0xff)) | @intFromEnum(hx);
                         end = false;
                     }
@@ -379,7 +398,8 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         }
         kwemu.count(cpu, "blocks", 1);
         kwemu.count(cpu, "block_insns", b.ninsn);
-        left -= b.ninsn;
+        const charged = b.ninsn;
+        left -= charged;
         var blk = b;
         var first: [*]const Op = arena + cpu.opIndex(blk.op);
         var o = first;
@@ -389,10 +409,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         if (jc.enabled) {
             const go = jit.C.ready(cpu, blk, shift);
             if (go == .again) {
-                // It compiled, and a flush came during the compile: blk may
-                // be gone. Nothing of it ran; take it back and look it up
-                // again (jitcore.zig, windowClose).
-                left += blk.ninsn;
+                // A flush or a shorter compiled path requires a fresh
+                // lookup. No instruction has run, so refund the original
+                // size even if the block now ends at an earlier branch.
+                left += charged;
                 continue;
             }
             if (go == .compiled) {

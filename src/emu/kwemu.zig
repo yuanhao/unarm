@@ -217,7 +217,10 @@ pub const Block = extern struct {
     end_pc: u64,
     op: u32,
     /// Ops (incl. a trailing `goto` when the block does not end in a jump).
-    n: u16,
+    n: u8,
+    /// Previous one-based side exit while the nursery copy is gone.
+    /// A hint may end a new decode at an actual conditional branch.
+    exit_hint: u8 = 0,
     /// Guest instructions.
     ninsn: u16,
     /// 64-byte chunks of the page the block's instructions occupy.
@@ -992,6 +995,7 @@ pub const Cpu = extern struct {
             // A compiled copy has already moved into the tenured ring.
             if (old.op == w.released and old.pc != std.math.maxInt(u64)) {
                 std.debug.assert(old.jx.st < jc.compiled);
+                old.exit_hint = a64_tier.exitHint(old.ninsn, old.jx.hits);
                 old.op = op_gone;
                 old.tgen = no_tgen;
                 old.jx.hits = 0;
@@ -1040,7 +1044,10 @@ pub const Cpu = extern struct {
             }
             if (bs[i].op < self.priv.nursery) {
                 if (jc.enabled) std.debug.assert(bs[i].jx.st < jc.compiled);
-                if (predecode) bs[i].jx.hits = bs[i].op + 1;
+                if (predecode) {
+                    bs[i].exit_hint = a64_tier.exitHint(bs[i].ninsn, bs[i].jx.hits);
+                    bs[i].jx.hits = bs[i].op + 1;
+                }
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
             } else if (bs[i].tgen != 0 and bs[i].tgen == self.execGen(bs[i].pc)) {
@@ -1338,7 +1345,10 @@ pub const Cpu = extern struct {
             count(self, "revalidated", 1);
         } else {
             count(self, "decoded", 1);
-            D.decode(self, b, pc, host);
+            if (predecode and @hasDecl(D, "decodeWithHint")) {
+                const end = if (b.pc == pc and b.host == host and b.op == op_gone) b.exit_hint else 0;
+                D.decodeWithHint(self, b, pc, host, end);
+            } else D.decode(self, b, pc, host);
         }
         if (predecode) self.recordSpan(set + way, start);
         b.tgen = gen;
@@ -1366,6 +1376,7 @@ pub const Cpu = extern struct {
             for (0..slots) |i| arena[start + i] = arena[old + i];
         }
         b.op = @intCast(start);
+        b.exit_hint = 0;
         self.priv.ops_used = start + slots;
         return true;
     }

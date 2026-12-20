@@ -2061,9 +2061,18 @@ pub fn Jit(comptime I: type) type {
             }
             var rg: Region = .{ .cpu = cpu };
             gatherRegion(cpu, b, &rg);
+            const charged = b.ninsn;
+            if (path_engine.learns and @hasDecl(I, "compactTrace")) {
+                for (rg.idx[0..rg.n]) |index| {
+                    const m = &cpu.priv.blocks[index];
+                    if (path_engine.stable(m.jx.hits)) I.compactTrace(cpu, m, path_engine.sideIndex(m.jx.hits));
+                }
+            }
             install(cpu, &rg, b.pc >> 12, null, 0);
             // Making room in the tenured ring may have dropped b's ops.
-            return windowClose(cpu) or b.op == kwemu.op_gone;
+            // The caller charged the old size. Re-enter before executing
+            // any instruction if compilation changed that size.
+            return windowClose(cpu) or b.op == kwemu.op_gone or b.ninsn != charged;
         }
 
         /// Compile region `rg` (member 0 first) into a free pool entry for virtual

@@ -316,6 +316,33 @@ pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
     return items;
 }
 
+/// Keep the observed path rather than promoting its unused suffix.
+/// Only fresh, uncompiled nursery copies are eligible. No installed
+/// module can refer to these slots. Original page marks may cover
+/// additional bytes, which is conservative for code invalidation.
+pub fn compactTrace(cpu: *Cpu, b: *Block, k: usize) void {
+    if (k == 0 or k + 8 > b.ninsn or b.op >= cpu.priv.nursery or b.jx.st == jc.never or b.jx.st >= jc.compiled) return;
+    const items = cpu.opArena(Op)[b.op..][0..b.n];
+    if (@import("kwemu_options").pairs) @import("../plan.zig").expand(items);
+    const branch_op = &items[k - 1];
+    // The branch is still evaluated. If the prediction fails the
+    // normal lookup starts at its exact architectural fall-through.
+    branch_op.h = switch (branch_op.h) {
+        .bcond_x => .bcond,
+        .cbz_x => .cbz,
+        .tbz_x => .tbz,
+        else => return,
+    };
+    b.end_pc = tier.pcAt(cpu, b, k);
+    // Keep the instruction guard adjacent to the shortened stream.
+    // Forward order also handles an overlapping raw-word copy.
+    const raw: [*]const u32 = @ptrCast(items.ptr + b.n);
+    const dest: [*]u32 = @ptrCast(items.ptr + k);
+    for (0..k) |i| dest[i] = raw[i];
+    b.n = @intCast(k);
+    b.ninsn = @intCast(k);
+}
+
 /// Arena slots of a block: its ops, then its raw words (tier.Blocks).
 pub fn slots(b: *const Block) u32 {
     return b.n + (@as(u32, b.ninsn) + 3) / 4;

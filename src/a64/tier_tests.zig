@@ -2009,3 +2009,95 @@ test "a64 tier: decoded load forwarding requires a dependency and expands to the
         }
     }
 }
+
+test "a64 tier: decoded compact trace checks folded PC, fall-through, guards and exact budgets" {
+    if (!@import("../emu/path.zig").learns or options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    // A long prefix followed by an infrequently used tail. The folded
+    // jump skips two words so the fall-through is not pc + k * 4.
+    var code = [_]u32{A.addi(0, 0, 1)} ** 52;
+    code[0] = A.b(3);
+    code[41] = A.cbz(1, 10);
+    code[51] = A.svc;
+    m.code(pc, &code);
+    ref.code(pc, &code);
+    if (m.cpu.priv.jit.threshold == jc.never) return error.SkipZigTest;
+    // Keep the harness's eager mode from compiling the destination
+    // and pulling its predecessor into the same region on visit one.
+    m.cpu.priv.jit.threshold = 500;
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    try t.expectEqual(@as(u16, 50), b.ninsn);
+    for (0..14) |round| {
+        if (round == 9) {
+            try t.expectEqual(@as(u32, 50), b.jx.st);
+            try t.expect(@import("../emu/path.zig").stable(b.jx.hits));
+            try t.expectEqual(@as(usize, 40), @import("../emu/path.zig").sideIndex(b.jx.hits));
+        }
+        for ([_]*Machine{ &m, &ref }) |cur| {
+            cur.regs.pc = pc;
+            cur.regs.x[1] = @intFromBool(round >= 10);
+        }
+        const budget: u64 = if (round == 11) 40 else 50;
+        try t.expectEqual(ref.runRef(budget), m.run(budget));
+        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+    }
+    try t.expectEqual(@as(u16, 40), b.ninsn);
+    try t.expectEqual(pc + 42 * 4, b.end_pc);
+    try t.expect(tier.Blocks.validate(m.cpu, b, b.host, b.op));
+    // The suffix is now independent. Rewriting the prefix must still
+    // invalidate this entry including the last retained branch.
+    std.mem.writeInt(u32, m.at(pc + 42 * 4)[0..4], A.svc, .little);
+    try t.expect(tier.Blocks.validate(m.cpu, b, b.host, b.op));
+    std.mem.writeInt(u32, m.at(pc + 41 * 4)[0..4], A.nop, .little);
+    try t.expect(!tier.Blocks.validate(m.cpu, b, b.host, b.op));
+}
+
+test "a64 tier: decoded eviction remembers a costly branch once and rechecks changed instructions" {
+    if (!kwemu.predecode or !@import("../emu/path.zig").learns or options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    for ([_]bool{ false, true }) |rewrite| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        m.cpu.priv.jit.threshold = 131072;
+        var code = [_]u32{A.addi(0, 0, 1)} ** 40;
+        code[2] = A.cbz(1, 37);
+        code[39] = A.svc;
+        m.code(pc, &code);
+        const block = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(@as(u16, 40), block.ninsn);
+        m.regs.pc = pc;
+        m.regs.x[1] = 0;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+        try t.expectEqual(@as(u64, 2), m.regs.x[0]);
+        m.cpu.resetNursery();
+        try t.expectEqual(@as(u8, 3), block.exit_hint);
+        if (rewrite) {
+            std.mem.writeInt(u32, m.at(pc + 8)[0..4], A.addi(0, 0, 1), .little);
+            m.cpu.flushRange(pc, pc + 4096);
+        }
+        // Overwrite the start of the saved copy, forcing a new decode.
+        _ = try m.cpu.lookupIn(tier.Blocks, pc + 39 * 4);
+        const next = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(@as(u16, if (rewrite) 40 else 3), next.ninsn);
+        m.regs.pc = pc;
+        m.regs.x[1] = 1;
+        m.regs.x[0] = 0;
+        try expectEv(&m, mach.EV_BUDGET, m.run(3));
+        try t.expectEqual(@as(u64, pc + 12), m.regs.pc);
+        try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+        try t.expectEqual(@as(u64, if (rewrite) 39 else 38), m.regs.x[0]);
+        m.cpu.resetNursery();
+        try t.expectEqual(@as(u8, 0), next.exit_hint);
+        // The short copy starts at slot three, just past a lone SVC.
+        // Consume four slots so a successful restore cannot hide a
+        // stale boundary hint.
+        _ = try m.cpu.lookupIn(tier.Blocks, pc + 38 * 4);
+        try t.expect(m.cpu.priv.ops_used > 3);
+        try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, pc)).ninsn);
+    }
+}
