@@ -79,6 +79,14 @@ The benchmark alternates run order on five guest programs after a warm-up. It ch
 
 With `-Dkwemu-stats=true`, the harness prints logical operation counts and a separate `[unoarm-dispatch]` line. The extra counters occupy `op_hist[144..149]` in the Zig half-open range convention. They count dispatches, groups entered, second and third operations reached, and additions or subtractions with flags followed by a conditional side exit in a group. A group can stop after its first operation. The existing `-Dkwemu-fuse` shortcut runs only with statistics disabled. Use uninstrumented builds for timing.
 
+### Reusing the decoded instruction buffer
+
+The decoded tier fills a fixed buffer called the nursery. With predecode enabled, the first pass records the owner and length of each allocation. When it reaches the end, the decoder starts over and retires only the old allocations that might be overwritten by its next block. Later blocks stay usable until the cursor approaches them. An entry that has moved to the compiled ring or been replaced by another block keeps its current allocation.
+
+The second pass ends with a complete nursery reset. This bounds the lifetime of code marks and keeps the existing full validation of saved instruction words. A full reset also handles overflow of the 32,768-record log. The 131,088 bytes for the log and cursors come from 8,193 nursery slots. The CPU still occupies 9 MiB. Start a fresh guest after changing builds because the internal buffer layout changed.
+
+Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact stopping positions and promotion to compiled code. The optional predecode setting controls this experiment. Without it, the decoder retains the full reset on every wrap.
+
 ## AArch64 optimizing compiler
 
 The JIT on this development branch uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.

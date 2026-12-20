@@ -150,7 +150,23 @@ const hint_bytes = if (learn_exit) 256 * 1024 else 0;
 // and its fill bitmap. The CPU size and JIT state offset stay fixed.
 const XSets = [tlb_n / 64]u64;
 const exec_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XSets)) / @sizeOf(Slot);
-const nops = 448 * 1024 - exec_extra_ops - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
+// A second pass through the nursery can keep blocks in the untouched
+// suffix alive. Each first-pass allocation records its table owner and
+// length, even when that owner has since been replaced or tenured.
+// One full reset every two passes bounds the lifetime of code marks.
+// Too many short blocks fall back to the original full reset.
+const window_limit = 32768;
+const Window = if (predecode) extern struct {
+    n: u32,
+    cursor: u32,
+    released: u32,
+    second: u32,
+    spans: [window_limit]extern struct { owner: u16, len: u16 },
+} else extern struct {};
+comptime {
+    std.debug.assert(@sizeOf(Window) % @sizeOf(Slot) == 0 and nblocks <= 65536);
+}
+const nops = 448 * 1024 - @sizeOf(Window) / @sizeOf(Slot) - exec_extra_ops - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -376,6 +392,7 @@ const Priv = extern struct {
     /// Per set: the way the next new block replaces.
     victim: [nsets]u8,
     ops: [nops]Slot,
+    window: Window,
     stop_hint: [hint_bytes]u8,
     /// The bytes of a compiled load that crossed a page end (`jitLoadSplit`).
     split: [jc.split_max / 8]u64,
@@ -935,6 +952,10 @@ pub const Cpu = extern struct {
         }
         self.clearMarks();
         self.priv.ops_used = 0;
+        if (predecode) {
+            self.priv.window.n = 0;
+            self.priv.window.second = 0;
+        }
         self.priv.ten_head = self.priv.nursery;
         self.priv.ten_tail = self.priv.nursery;
     }
@@ -945,6 +966,48 @@ pub const Cpu = extern struct {
             ms[i].key = 0;
             ms[i].mask = 0;
         }
+    }
+
+    /// Keep code marks and countdowns of still-live blocks. Before
+    /// writing any slots, retire every old allocation that might overlap
+    /// the decoder's largest possible output, including its raw words.
+    inline fn makeRoom(self: *Cpu, comptime need: u64) void {
+        const w = &self.priv.window;
+        if (self.priv.ops_used + need > self.priv.nursery) {
+            if (w.second != 0 or w.n == 0 or w.n > window_limit) {
+                self.resetNursery();
+                return;
+            }
+            w.second = 1;
+            w.cursor = 0;
+            w.released = 0;
+            self.priv.ops_used = 0;
+        }
+        if (w.second == 0) return;
+        const end = self.priv.ops_used + need;
+        while (w.released < end and w.cursor < w.n) {
+            const span = w.spans[w.cursor];
+            const old = &self.priv.blocks[span.owner];
+            // If evicted, the owner can now name an unrelated block.
+            // A compiled copy has already moved into the tenured ring.
+            if (old.op == w.released and old.pc != std.math.maxInt(u64)) {
+                std.debug.assert(old.jx.st < jc.compiled);
+                old.op = op_gone;
+                old.tgen = no_tgen;
+                old.jx.hits = 0;
+            }
+            w.released += span.len;
+            w.cursor += 1;
+        }
+    }
+
+    inline fn recordSpan(self: *Cpu, owner: usize, start: u64) void {
+        const w = &self.priv.window;
+        if (w.second != 0 or w.n > window_limit) return;
+        if (w.n < window_limit) {
+            w.spans[w.n] = .{ .owner = @intCast(owner), .len = @intCast(self.priv.ops_used - start) };
+        }
+        w.n += 1;
     }
 
     /// The nursery is full: discard the ops of every block decoded there.
@@ -992,6 +1055,10 @@ pub const Cpu = extern struct {
         if (rmap_check) self.rmapCheck();
         if (jc.enabled) jc.clearXfer(self);
         self.priv.ops_used = 0;
+        if (predecode) {
+            self.priv.window.n = 0;
+            self.priv.window.second = 0;
+        }
     }
 
     /// Free every compiled module and discard the ops of every block copied
@@ -1254,7 +1321,10 @@ pub const Cpu = extern struct {
             break :blk w;
         };
         const b = &self.priv.blocks[set + way];
-        if (self.priv.ops_used + D.max_slots > self.priv.nursery) self.resetNursery();
+        if (predecode) {
+            self.makeRoom(D.max_slots);
+        } else if (self.priv.ops_used + D.max_slots > self.priv.nursery) self.resetNursery();
+        const start = self.priv.ops_used;
         // The same pc and host decoded again (after a reset discarded its
         // ops, or with new contents): it goes on counting towards the
         // compile threshold.
@@ -1262,12 +1332,15 @@ pub const Cpu = extern struct {
         if (stats_on) a64_tier.axDecode(self, b, pc, host);
         if (stats_on and heat == jc.never) a64_tier.axLost(self, b, false);
         if (jc.enabled) jc.drop(self, b); // its code belongs to the old contents
-        if (predecode and b.pc == pc and self.restoreNursery(D, b, host)) {
+        // Only the first pass may restore offsets saved by a full reset.
+        // On the second pass those addresses may already have been reused.
+        if (predecode and self.priv.window.second == 0 and b.pc == pc and self.restoreNursery(D, b, host)) {
             count(self, "revalidated", 1);
         } else {
             count(self, "decoded", 1);
             D.decode(self, b, pc, host);
         }
+        if (predecode) self.recordSpan(set + way, start);
         b.tgen = gen;
         b.jx = if (jc.enabled) jc.newBlock(self) else .{};
         if (jc.enabled and heat != jc.never) b.jx.st = heat;

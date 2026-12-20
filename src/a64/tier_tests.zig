@@ -1876,3 +1876,69 @@ test "a64 tier: decoded instruction translations survive separate sets and clear
         }
     }
 }
+
+test "a64 tier: decoded window retires only overlapping spans and revalidates the suffix" {
+    if (!kwemu.predecode) return;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.cpu.priv.nursery = 260;
+    m.cpu.resetCache();
+    const pc = 0x100000;
+    const words = [_]u32{A.svc} ** 160;
+    m.code(pc, &words);
+    // SVC, the synthetic goto and the raw word use three slots. Block 61 needs
+    // space for the decoder's maximum output, causing the first wrap.
+    const oldest = try m.cpu.lookupIn(tier.Blocks, pc);
+    for (1..59) |i| _ = try m.cpu.lookupIn(tier.Blocks, pc + 4 * i);
+    const last = pc + 4 * 59;
+    const newest = try m.cpu.lookupIn(tier.Blocks, last);
+    const original_gen = newest.tgen;
+    try t.expectEqual(@as(u64, 180), m.cpu.priv.ops_used);
+    _ = try m.cpu.lookupIn(tier.Blocks, pc + 4 * 60);
+    try t.expectEqual(kwemu.op_gone, oldest.op);
+    try t.expectEqual(@as(u32, 177), newest.op);
+    try t.expectEqual(original_gen, newest.tgen);
+    try t.expectEqual(newest, try m.cpu.lookupIn(tier.Blocks, last));
+    try t.expectEqual(@as(u64, 3), m.cpu.priv.ops_used);
+    // A remap/change in the retained suffix is never a trusted hit.
+    std.mem.writeInt(u32, m.at(last)[0..4], A.addi(0, 0, 9), .little);
+    m.cpu.flushRange(pc, pc + 4096);
+    m.regs.pc = last;
+    m.regs.x[0] = 0;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(2));
+    try t.expectEqual(@as(u64, 9), m.regs.x[0]);
+    // Cross a full reset and recycle the address of that changed block.
+    for (61..150) |i| _ = try m.cpu.lookupIn(tier.Blocks, pc + 4 * i);
+    m.regs.pc = last;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(2));
+    try t.expectEqual(@as(u64, 18), m.regs.x[0]);
+}
+
+test "a64 tier: decoded window keeps promoted copies when recycling their original slots" {
+    if (!kwemu.predecode or options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.cpu.priv.nursery = 260;
+    m.cpu.resetCache();
+    const pc = 0x100000;
+    var words = [_]u32{A.svc} ** 160;
+    words[0] = A.addi(0, 0, 1);
+    m.code(pc, &words);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    b.jx.st = 1;
+    m.regs.pc = pc;
+    m.regs.x[0] = 0;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(2));
+    try t.expect(b.jx.st >= jc.compiled);
+    const position = b.op;
+    try t.expect(position >= m.cpu.priv.nursery);
+    // The first allocation record still points at this block. Clearing it
+    // unconditionally on wrap would discard a live compiled entry.
+    for (2..72) |i| _ = try m.cpu.lookupIn(tier.Blocks, pc + 4 * i);
+    try t.expect(m.cpu.priv.window.second != 0);
+    try t.expectEqual(position, b.op);
+    try t.expect(b.jx.st >= jc.compiled);
+    m.regs.pc = pc;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(2));
+    try t.expectEqual(@as(u64, 2), m.regs.x[0]);
+}
