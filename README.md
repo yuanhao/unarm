@@ -111,6 +111,14 @@ Run `npm run bench:compiler` for the integer fixture or `npm run bench:compiler 
 
 The probe compares the original instruction guards, validates generated Wasm and reports byte counts and median time over ten alternating trials after two warm-ups. Each trial copies and translates the sampled pages twenty times. The probe never executes the sampled guest code. The timings include buffer copies and exclude Wasm validation, engine compilation and guest execution.
 
+## Cross-CPU instruction cache
+
+An ARM64 CPU can modify instructions that another CPU has already decoded or compiled. After an IC IVAU instruction the CPU publishes the physical page number with a sequence number. Each CPU still polls the same shared counter at block boundaries and on entry. If every change since its last poll is available, the CPU retires the executable mappings of the affected physical pages, including aliases. It clears cached JIT transfers when a generation is retired. Unrelated translated code can remain valid. The local code-write and raw instruction checks still apply.
+
+The shared log holds 64 atomic words (512 bytes) outside the CPU structure. A 40-bit ticket and a 24-bit physical page number fit in the same word. A stale record cannot be accepted for a different ticket. If a reader overtakes publication, misses a record, sees more than 64 changes, or encounters an unmapped address or a physical page outside the first 64 GiB, it invalidates every executable generation as before. After the ticket range runs out, full invalidation continues. The code checks every mapping again before reusing a stale block. CPU ABI 7 and the JIT module format stay unchanged.
+
+Run `npm run test:compiler` for the targeted alias, missed-history and unmapped-address tests. Run `npm run test:cpu` for the full suite including a second native thread modifying instructions while the first CPU is running. Use an SMP build to measure this in an application. A single-CPU microbenchmark has no remote changes to process.
+
 ## CPU integration and verification
 
 ```sh

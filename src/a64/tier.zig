@@ -158,13 +158,13 @@ pub fn pcAt(cpu: *Cpu, b: *const Block, k: usize) u64 {
 //
 // Several CPUs (an SMP kernel, each CPU with its own struct kw_cpu): a store
 // by one CPU is not seen by another's tracking. On hardware IC IVAU is
-// broadcast to the inner-shareable domain. Here it bumps `code_epoch`, the
-// one word of kwemu's static data besides excl.zig's pair_lock (all CPU
-// threads share the linear memory), and every CPU compares the epoch with
-// the one it last saw at each kw_run entry (every exception return) and at
-// every block end, where it also polls *irq_pending; on a change it retires
-// all its exec-TLB generations (each block is revalidated against memory
-// before it runs again). Guarantee: once IC IVAU has retired on one CPU,
+// broadcast to the inner-shareable domain. Here it bumps code_epoch.
+// The threads share linear memory. Each CPU compares its last seen epoch
+// at kw_run entry and at every block end where it polls *irq_pending.
+// If the log covers every intervening ticket, retire the executable
+// generations of every alias of each changed physical page. A missing
+// ticket requires full retirement. Stale blocks are checked against
+// memory before they can run. Once IC IVAU has retired on one CPU,
 // every other CPU runs the new instructions from its next block boundary
 // on, that is within 64 instructions (or at once if it is not in kw_run),
 // without an ISB of its own; that is stronger than the architecture asks
@@ -198,8 +198,41 @@ pub fn epochInit(cpu: *Cpu) void {
     cpu.priv.a64.epoch_ptr = @intFromPtr(&code_epoch.v);
 }
 
-/// Retire everything if another CPU invalidated code since this one last
-/// looked; true if it did.
+// One atomic word ties the physical page number to a particular change.
+// Writers reserve a ticket first. A reader racing publication, a missing
+// translation, and a delayed reader overtaken by writers all fall back to
+// retireAll. Never match a truncated ticket after its representable range.
+// The epoch polled by translated code and its memory layout stay unchanged.
+const page_bits = 24;
+const last_ticket = std.math.maxInt(u64) >> page_bits;
+const log_len = 64;
+var changes: [log_len]u64 align(128) = @splat(0);
+
+fn recordPage(cpu: *Cpu, ticket: u64, host: ?u64) void {
+    if (ticket == 0 or ticket > last_ticket) return;
+    const phys = (host orelse return) -% cpu.phys_base;
+    if (phys & page_mask != 0 or phys >> (12 + page_bits) != 0) return;
+    const entry = (ticket << page_bits) | (phys >> 12);
+    @atomicStore(u64, &changes[ticket % log_len], entry, .release);
+}
+
+fn catchPages(cpu: *Cpu, from: u64, to: u64) bool {
+    if (to <= from or to > last_ticket or to - from > log_len) return false;
+    var seq = from;
+    var previous: ?u64 = null;
+    while (seq < to) {
+        seq += 1;
+        const entry = @atomicLoad(u64, &changes[seq % log_len], .acquire);
+        if (entry >> page_bits != seq) return false;
+        const page = cpu.phys_base +% ((entry & ((1 << page_bits) - 1)) << 12);
+        // No guest instructions or changes to local mappings between records.
+        if (previous != page) cpu.retireCodePage(page);
+        previous = page;
+    }
+    return true;
+}
+
+/// Process every remote change or fall back to invalidating all code.
 inline fn epochCheck(cpu: *Cpu) bool {
     if (!multi_cpu) return false;
     const e = epochNow();
@@ -208,8 +241,9 @@ inline fn epochCheck(cpu: *Cpu) bool {
     return true;
 }
 noinline fn epochCatchUp(cpu: *Cpu, e: u64) void {
+    const old = cpu.priv.a64.seen_epoch;
     cpu.priv.a64.seen_epoch = e;
-    cpu.retireAll();
+    if (!catchPages(cpu, old, e)) cpu.retireAll();
 }
 
 /// No interrupt pending and no code changed by another CPU (the poll at a
@@ -221,12 +255,13 @@ pub inline fn quiet(cpu: *Cpu) bool {
 
 /// IC IVAU of `va` (branch.icIvau, the reference and `generic` ops alike).
 pub fn icIvau(cpu: *Cpu, va: u64) void {
+    const host = cpu.icInvalidate(va);
     if (multi_cpu) {
         const old = @atomicRmw(u64, &code_epoch.v, .Add, 1, .seq_cst);
+        recordPage(cpu, old +% 1, host);
         // This CPU is current if it was before: it invalidates here.
         if (old == cpu.priv.a64.seen_epoch) cpu.priv.a64.seen_epoch = old +% 1;
     }
-    cpu.icInvalidate(va);
 }
 
 // ---- run -----------------------------------------------------------------------

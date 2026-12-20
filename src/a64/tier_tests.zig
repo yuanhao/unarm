@@ -1760,3 +1760,89 @@ test "a64 tier: decoded three-slot exits preserve budgets and survive JIT promot
         }
     }
 }
+
+test "a64 tier: decoded cross-CPU page log invalidates all aliases and keeps unrelated code hot" {
+    if (!tier.multi_cpu or options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const peer = try m.newCpu();
+    defer m.freeCpu(peer);
+    const pa = m.frame();
+    const first = 0x10000;
+    const second = 0x24000;
+    const source = 0x32000;
+    const keep = 0x45000;
+    m.map(first, pa, R | X);
+    m.map(second, pa, R | X);
+    m.map(source, pa, R | W);
+    m.code(keep, &.{ A.nop, A.svc });
+    peer.flushAll();
+    const program = [_]u32{ A.addi(2, 2, 1), A.svc };
+    @memcpy(m.at(source)[0..8], std.mem.sliceAsBytes(&program));
+    for ([_]u64{ first, second, keep }) |pc| {
+        m.regs.pc = pc;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    }
+    const before = m.cpu.execGenOf(keep);
+    try t.expect(before != 0);
+    std.mem.writeInt(u32, m.at(source)[0..4], A.addi(2, 2, 7), .little);
+    for (0..5) |i| tier.icIvau(peer, source + i * 64);
+    for ([_]u64{ first, second }) |pc| {
+        m.regs.pc = pc;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    }
+    try t.expectEqual(@as(u64, 16), m.regs.x[2]);
+    try t.expectEqual(before, m.cpu.execGenOf(keep));
+    // Lost history or a missing translation must force full retirement.
+    for (0..65) |_| tier.icIvau(peer, source);
+    m.regs.pc = keep;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    const after = m.cpu.execGenOf(keep);
+    try t.expect(after != before);
+    tier.icIvau(peer, 0x60000);
+    m.regs.pc = keep;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    try t.expect(after != m.cpu.execGenOf(keep));
+}
+
+test "a64 tier: decoded page log covers a full ring from two CPUs and a gap in the middle" {
+    if (!tier.multi_cpu or options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const a = try m.newCpu();
+    defer m.freeCpu(a);
+    const b = try m.newCpu();
+    defer m.freeCpu(b);
+    const first = 0x10000;
+    const second = 0x28000;
+    const keep = 0x35000;
+    const unmapped = 0x71000;
+    for ([_]u64{ first, second, keep }) |pc| m.code(pc, &.{ A.addi(2, 2, 1), A.svc });
+    a.flushAll();
+    b.flushAll();
+    for ([_]u64{ first, second, keep }) |pc| {
+        m.regs.pc = pc;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    }
+    const before = m.cpu.execGenOf(keep);
+    try t.expect(before != 0);
+    // The first and last records must both be consumed, even across wrap.
+    std.mem.writeInt(u32, m.at(first)[0..4], A.addi(2, 2, 7), .little);
+    std.mem.writeInt(u32, m.at(second)[0..4], A.addi(2, 2, 11), .little);
+    for (0..63) |i| tier.icIvau(a, first + i * 64);
+    tier.icIvau(b, second);
+    for ([_]u64{ first, second }) |pc| {
+        m.regs.pc = pc;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    }
+    try t.expectEqual(@as(u64, 21), m.regs.x[2]);
+    try t.expectEqual(before, m.cpu.execGenOf(keep));
+    // A missing ticket leaves an older word in the same slot. Never
+    // reuse its page number or ignore the gap between valid records.
+    tier.icIvau(a, first);
+    tier.icIvau(b, unmapped);
+    tier.icIvau(a, second);
+    m.regs.pc = keep;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(20));
+    try t.expect(before != m.cpu.execGenOf(keep));
+}

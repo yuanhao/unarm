@@ -494,6 +494,20 @@ pub const Cpu = extern struct {
         if (jc.enabled) jc.clearXfer(self);
     }
 
+    /// The same physical code page can have multiple virtual aliases.
+    /// The code marks cover every executable generation that can still run.
+    pub fn retireCodePage(self: *Cpu, page: u64) void {
+        if (!self.isMarked(page)) return;
+        var hit = false;
+        for (&self.priv.tlb_x) |*e| {
+            if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
+                e.gen = self.newGen();
+                hit = true;
+            }
+        }
+        if (hit and jc.enabled) jc.clearXfer(self);
+    }
+
     /// A64 IC IVAU (by VA, to the point of unification; the I-cache is PIPT
     /// as CTR_EL0 says): retire the generations of every exec mapping of
     /// the physical page that holds `va`, and end the running block
@@ -502,7 +516,7 @@ pub const Cpu = extern struct {
     /// two exec-TLB ways of va's own page. No permission check and no fault
     /// (an unmapped va has no decoded code that could still be trusted: its
     /// unmap was flushed).
-    pub fn icInvalidate(self: *Cpu, va: u64) void {
+    pub fn icInvalidate(self: *Cpu, va: u64) ?u64 {
         gx(self, Gx.ic_inval, 1);
         const vpn = va >> page_shift;
         var xhit = false;
@@ -512,16 +526,11 @@ pub const Cpu = extern struct {
                 xhit = true;
             }
         }
-        if (self.hostPageOf(va)) |page| {
-            if (self.isMarked(page)) {
-                xhit = true;
-                for (&self.priv.tlb_x) |*e| {
-                    if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) e.gen = self.newGen();
-                }
-            }
-        }
+        const host = self.hostPageOf(va);
+        if (host) |page| self.retireCodePage(page);
         if (xhit and jc.enabled) jc.clearXfer(self);
         self.priv.smc = 1;
+        return host;
     }
 
     /// Host address of the page mapped at `va` (any permission), without a
