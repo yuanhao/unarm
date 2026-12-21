@@ -2166,3 +2166,45 @@ test "a64 tier: decoded taken paths preserve both edges, fault PCs, budgets and 
         }
     }
 }
+
+test "a64 tier: decoded compiler pressure follows occupancy, recovers and respects host modes" {
+    const path = @import("../emu/path.zig");
+    if (!path.learns) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const st = &m.cpu.priv.jit;
+    const saved_caps = st.caps;
+    const saved_threshold = st.threshold;
+    const saved_count = st.compiles;
+    defer {
+        @memset(&st.owner, 0);
+        st.caps = saved_caps;
+        st.threshold = saved_threshold;
+        st.compiles = saved_count;
+    }
+    const normal = options.jit_threshold;
+    st.caps = jc.cap_available;
+    st.threshold = normal;
+    st.compiles = jc.npool * 7 / 8;
+    @memset(&st.owner, 1);
+    @memset(st.owner[0 .. jc.npool / 8 + 1], 0);
+    jc.installCost(st, 1);
+    try t.expectEqual(normal, st.threshold);
+    st.owner[jc.npool / 8] = 1;
+    jc.installCost(st, 1);
+    try t.expectEqual(normal * 2, jc.newBlock(m.cpu).st);
+    @memset(st.owner[0 .. jc.npool / 4], 0);
+    jc.installCost(st, 1);
+    try t.expectEqual(normal * 2, st.threshold);
+    st.owner[jc.npool / 4] = 0;
+    jc.installCost(st, 1);
+    try t.expectEqual(normal, st.threshold);
+    jc.installCost(st, 2);
+    try t.expectEqual(normal * 2, st.threshold);
+    jc.installCost(st, 0);
+    try t.expectEqual(normal * 2, st.threshold);
+    st.caps |= jc.cap_eager;
+    st.threshold = 1;
+    jc.installCost(st, 1);
+    try t.expectEqual(@as(u32, 1), st.threshold);
+}

@@ -413,6 +413,27 @@ pub fn costShift(st: *State, r: i32) void {
     st.threshold = std.math.clamp(options.jit_threshold <<| sh, 1, ref_bit - 1);
 }
 
+/// A normal-cost host can still be spending time replacing useful
+/// modules. Measure occupancy only on successful compilation, and only
+/// after enough installs to have filled the pool. Admit new blocks at
+/// the existing slow-host rate above 7/8 occupancy, returning to normal
+/// below 3/4. The gap prevents a single eviction toggling the policy.
+/// Neither existing countdowns nor installed modules are changed here.
+pub fn installCost(st: *State, host_cost: i32) void {
+    if (!path_engine.learns or host_cost != 1 or st.compiles < npool * 7 / 8 or
+        st.caps & (cap_available | cap_eager) != cap_available)
+        return costShift(st, host_cost);
+
+    const normal = std.math.clamp(options.jit_threshold, 1, ref_bit - 1);
+    const free_limit: usize = if (st.threshold > normal) npool / 4 else npool / 8;
+    var free: usize = 0;
+    for (&st.owner) |owner| {
+        free += @intFromBool(owner == 0);
+        if (free > free_limit) return costShift(st, host_cost);
+    }
+    costShift(st, 2);
+}
+
 /// kw_host_reset: the host that compiled the slots is gone. Forget every
 /// slot without kw_host_jit_free and ask the new host. The caller then
 /// drops all blocks (resetCache), which finds no slot left to free.
@@ -2186,7 +2207,7 @@ pub fn Jit(comptime I: type) type {
                 st.fails += 1;
                 return;
             }
-            costShift(st, r);
+            installCost(st, r);
             st.owner[i] = rg.idx[0] + 1;
             // A self-loop's own module takes no members either: `findRegion` would
             // otherwise pull it into the next region of its page (kbench fp's dgemm
