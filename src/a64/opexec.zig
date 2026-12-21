@@ -191,6 +191,142 @@ inline fn stored(r: u32) Next {
     };
 }
 
+// Use the same sufficient conditions as the compiled FP fast path
+// (jit/generic.zig). Wasm gives round-to-nearest and gradual underflow.
+// With FZ off, a result strictly inside the normal range rules out all
+// exceptions except inexact. Its sticky bit must already be set. Never
+// write a tentative value: NaNs and edge cases go to the original code.
+inline fn tryScalar(comptime U: type, s: c.St, raw: u32) bool {
+    @setFloatMode(.strict);
+    const F = if (U == u32) f32 else f64;
+    const mantissa = if (U == u32) 23 else 52;
+    const exponent_mask = if (U == u32) 255 else 2047;
+    const a: F = @bitCast(@as(U, @truncate(c.vq(s, c.rn(raw)))));
+    const b: F = @bitCast(@as(U, @truncate(c.vq(s, c.rm(raw)))));
+    const bits: U = @bitCast(switch (@as(u2, @truncate(raw >> 12))) {
+        0 => a * b,
+        1 => a / b,
+        2 => a + b,
+        3 => a - b,
+    });
+    const exp = (bits >> mantissa) & exponent_mask;
+    if (exp < 2 or exp == exponent_mask) return false;
+    c.setVq(s, c.rd(raw), bits);
+    return true;
+}
+
+// Handle simple wrapping integer arithmetic with one lane operation.
+// Clearing the unused upper half after computing all lanes is safe for
+// these independent, non-saturating operations.
+inline fn addLanes(comptime U: type, s: c.St, raw: u32) void {
+    const V = @Vector(128 / @bitSizeOf(U), U);
+    const a: V = @bitCast(c.vq(s, c.rn(raw)));
+    const b: V = @bitCast(c.vq(s, c.rm(raw)));
+    const v: u128 = @bitCast(if (c.bit(raw, 29)) a -% b else a +% b);
+    c.setVq(s, c.rd(raw), if (c.bit(raw, 30)) v else @as(u64, @truncate(v)));
+}
+
+// The same guard as the scalar fast path must hold for every active
+// lane. Check before committing, including when Vd aliases an input.
+inline fn fpLanes(comptime U: type, s: c.St, raw: u32, op: u2) bool {
+    @setFloatMode(.strict);
+    const F = if (U == u32) f32 else f64;
+    const V = @Vector(128 / @bitSizeOf(U), F);
+    const a: V = @bitCast(c.vq(s, c.rn(raw)));
+    const b: V = @bitCast(c.vq(s, c.rm(raw)));
+    const v: V = switch (op) {
+        0 => a * b,
+        1 => a / b,
+        2 => a + b,
+        3 => a - b,
+    };
+    const q = c.bit(raw, 30);
+    const lanes: [128 / @bitSizeOf(U)]U = @bitCast(v);
+    const mantissa = if (U == u32) 23 else 52;
+    const mask = if (U == u32) 255 else 2047;
+    inline for (lanes, 0..) |bits, i| {
+        if (q or i < 64 / @bitSizeOf(U)) {
+            const exp = (bits >> mantissa) & mask;
+            if (exp < 2 or exp == mask) return false;
+        }
+    }
+    const result: u128 = @bitCast(v);
+    c.setVq(s, c.rd(raw), if (q) result else @as(u64, @truncate(result)));
+    return true;
+}
+
+inline fn tryVector(s: c.St, raw: u32) bool {
+    if (raw & 0x9f20_fc00 == 0x0e20_8400) {
+        const size: u2 = @truncate(raw >> 22);
+        if (size == 3 and !c.bit(raw, 30)) return false;
+        switch (size) {
+            inline else => |k| addLanes(c.Elem(k), s, raw),
+        }
+        return true;
+    }
+    const op: u2 = switch (raw & 0xbfa0_fc00) {
+        0x2e20_dc00 => 0,
+        0x2e20_fc00 => 1,
+        0x0e20_d400 => 2,
+        0x0ea0_d400 => 3,
+        else => return false,
+    };
+    if (s.r.fpcr & ((3 << c.FPCR_RMODE_SHIFT) | c.FPCR_FZ) != 0 or s.r.fpsr & c.FPSR_IXC == 0) return false;
+    if (c.bit(raw, 22)) return c.bit(raw, 30) and fpLanes(u64, s, raw, op);
+    return fpLanes(u32, s, raw, op);
+}
+
+// Keep the full reference decoder out of the hot call path for groups
+// frequently left by the integer decoder. Only exact bit transfers are
+// local. All arithmetic and ordered accesses retain the group semantics.
+inline fn fallback(s: c.St, raw: u32) c.Error!c.Exit {
+    const n = c.rn(raw);
+    const d = c.rd(raw);
+    const e: c.Exit = switch (raw & 0x3fff_fc00) {
+        0x08df_fc00 => try @import("excl.zig").loadAcquire(s, @intCast(raw >> 30), n, d),
+        0x089f_fc00 => try @import("excl.zig").storeRelease(s, @intCast(raw >> 30), n, d),
+        else => switch (decode.route(raw)) {
+            .fp => fp: {
+                // Scalar FMUL / FDIV / FADD / FSUB only, S and D forms.
+                if (comptime @import("builtin").cpu.arch.isWasm()) {
+                    if (raw & 0xffa0_cc00 == 0x1e20_0800 and
+                        s.r.fpcr & ((3 << c.FPCR_RMODE_SHIFT) | c.FPCR_FZ) == 0 and
+                        s.r.fpsr & c.FPSR_IXC != 0)
+                    {
+                        const ok = if (c.bit(raw, 22)) tryScalar(u64, s, raw) else tryScalar(u32, s, raw);
+                        if (ok) break :fp .next;
+                    }
+                }
+                switch (raw & 0xffff_fc00) {
+                    0x1e26_0000 => c.setX(s, d, c.vs(s, n)),
+                    0x1e27_0000 => c.setVs(s, d, c.wr(s, n)),
+                    0x9e66_0000 => c.setX(s, d, c.vd(s, n)),
+                    0x9e67_0000 => c.setVd(s, d, c.xr(s, n)),
+                    else => break :fp try @call(.never_inline, @import("fp.zig").exec, .{ s, raw }),
+                }
+                break :fp .next;
+            },
+            .simd_arith => simd: {
+                if (comptime @import("builtin").cpu.arch.isWasm()) {
+                    if (tryVector(s, raw)) break :simd .next;
+                }
+                break :simd try @call(.never_inline, @import("simd_arith.zig").exec, .{ s, raw });
+            },
+            .simd_move => move: {
+                switch (raw & 0xffff_ffe0) {
+                    0x6f00_e400 => c.setVq(s, d, 0),
+                    0x6f07_e7e0 => c.setVq(s, d, std.math.maxInt(u128)),
+                    else => break :move try @call(.never_inline, @import("simd_move.zig").exec, .{ s, raw }),
+                }
+                break :move .next;
+            },
+            else => return @call(.never_inline, decode.exec, .{ s, raw }),
+        },
+    };
+    if (e == .next) s.r.pc +%= 4;
+    return e;
+}
+
 noinline fn execGeneric(cpu: *Cpu, x: [*]u64, raw: u32, pc: u64) Next {
     kwemu.count(cpu, "generic_ops", 1);
     if (kwemu.stats_on) cpu.priv.stats.jit.hb_gen[tier.Ax.gen_class + tier.genClass(raw)] += 1;
@@ -199,7 +335,7 @@ noinline fn execGeneric(cpu: *Cpu, x: [*]u64, raw: u32, pc: u64) Next {
     const regs: *Regs = @ptrCast(@alignCast(x));
     regs.pc = pc;
     const s: c.St = .{ .r = regs, .h = &cpu.priv.hart, .m = cpu };
-    const e = decode.exec(s, raw) catch return .fault;
+    const e = fallback(s, raw) catch return .fault;
     return switch (e) {
         .next => blk: {
             if (cpu.priv.smc != 0) break :blk .stop;
@@ -748,7 +884,26 @@ inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
 /// interrupt is pending and no other CPU invalidated code (the poll at
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
-pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64) Exit {
+pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64) Exit {
+    // A normal block returns a single Wasm i32. The byte difference
+    // between two op slots is a multiple of 16, even when the JIT
+    // hands back into the middle of a block. Use the low four bits
+    // for the reason and an optional full-width loop budget.
+    var remaining: u64 = undefined;
+    const result = dispatch(o0, x, cpu, end_pc, pc0, n, left0, &remaining);
+    return .{
+        .next = @enumFromInt(result & 7),
+        .op = o0 + (result >> 4),
+        .left = if (result & 8 == 0) left0 else remaining,
+    };
+}
+
+comptime {
+    std.debug.assert(@sizeOf(Op) == 16);
+    for (@typeInfo(Next).@"enum".fields) |field| std.debug.assert(field.value < 8);
+}
+
+noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64, remaining: *u64) u32 {
     @setEvalBranchQuota(180000);
     var left = left0;
     var o = o0;
@@ -856,7 +1011,11 @@ pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u
                 w = word(o);
                 continue;
             }
-            return .{ .next = r, .op = o, .left = left };
+            const bytes: u32 = @intCast(@intFromPtr(o) - @intFromPtr(o0));
+            const result = bytes | @intFromEnum(r);
+            if (left == left0) return result;
+            remaining.* = left;
+            return result | 8;
         }
         o += 1;
         w = word(o);

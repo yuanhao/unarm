@@ -549,7 +549,7 @@ pub inline fn newBlock(cpu: *Cpu) BlockState {
 /// with less to lose: an empty way, else the one with least countdown
 /// progress (compiled counts as more than any); `alt` breaks ties by rotating
 /// through the ways. On a real eviction (all ways occupied), surviving
-/// counting ways lose half their progress, so a block that stopped running
+/// counting ways lose progress, so a block that stopped running
 /// does not keep its way for ever.
 pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     const start: usize = alt & (kwemu.block_ways - 1);
@@ -575,15 +575,28 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
         kwemu.gx(cpu, kwemu.Gx.v_by_compiled_lost, min_h);
     }
     const thresh = cpu.priv.jit.threshold;
-    // Halve only one surviving counting way (matching 2-way's 1-block decay
-    // rate so abandoned blocks still age out without starving active ones).
+    // Age just one surviving counter. A repeatedly observed path
+    // in the live decoder window has recent evidence of reuse. Give it
+    // more time to compile. Expired blocks use hits for storage, so never
+    // interpret that field after the allocation is gone.
     for (1..kwemu.block_ways) |k| {
         const keep = &ways[(w + k) & (kwemu.block_ways - 1)];
         const s = keep.jx.st;
         if (s != never and s < compiled) {
+            // Only compensate when compiling a block costs at least
+            // twice the default budget. The ordinary policy stays intact
+            // while the module pool is filling up.
+            const active = path_engine.learns and thresh >= (options.jit_threshold <<| 1) and
+                keep.op != kwemu.op_gone and path_engine.stable(keep.jx.hits);
+            const progress = thresh -| s;
+            // Limit the extra credit to two maximum-length blocks per
+            // collision. Keep aging the most valuable candidates so old
+            // activity cannot rush whole regions into the compiler.
+            const normal = progress / 2;
+            const loss = if (active) normal - @min(128, normal - (normal + 3) / 4) else normal;
             kwemu.gx(cpu, kwemu.Gx.v_halved, 1);
-            kwemu.gx(cpu, kwemu.Gx.v_halved_lost, (thresh -| s) / 2);
-            keep.jx.st = s + (thresh -| s) / 2;
+            kwemu.gx(cpu, kwemu.Gx.v_halved_lost, loss);
+            keep.jx.st = s + loss;
             break;
         }
     }

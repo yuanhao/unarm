@@ -2208,3 +2208,225 @@ test "a64 tier: decoded compiler pressure follows occupancy, recovers and respec
     jc.installCost(st, 1);
     try t.expectEqual(@as(u32, 1), st.threshold);
 }
+
+test "a64 tier: decoded fallback respects budgets, traps and FP state" {
+    if (options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    const data = 0x200000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    // STLR, LDAR, FMOV, FADD, MOVI, vector ADD, FMOV back to X5.
+    const words = [_]u32{ 0xc89ffc20, 0xc8dffc22, 0x9e670040, 0x1e602801, 0x6f00e402, 0x4e228423, 0x9e660025, A.svc };
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.code(pc, &words);
+        cur.mapData(data, 1);
+    }
+    const block = try m.cpu.lookupIn(tier.Blocks, pc);
+    if (jc.enabled) block.jx.st = jc.never;
+    for ([_]u64{ data, data + 1, data + 4096 }) |addr| {
+        for ([_]u64{ 0x3ff0000000000000, 0x7ff0000000000001 }) |bits| {
+            for (1..10) |budget| {
+                for ([_]*Machine{ &m, &ref }) |cur| {
+                    cur.regs = .{};
+                    cur.regs.pc = pc;
+                    cur.regs.x[0] = bits;
+                    cur.regs.x[1] = addr;
+                    cur.cpu.icount = 0;
+                    @memset(cur.at(data)[0..8], 0);
+                }
+                try t.expectEqual(ref.runRef(budget), m.run(budget));
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+                try t.expectEqualSlices(u8, ref.at(data)[0..8], m.at(data)[0..8]);
+            }
+        }
+    }
+}
+
+test "a64 tier: decoded register transfers preserve NaN payloads, XZR, lanes and flags" {
+    if (options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const words = [_]u32{ 0x6f07e7ff, 0x9e67001f, 0x9e6603e1, 0x1e27003f, 0x1e2603e2, 0x9e6703e3, 0x9e66007f, 0x1e2703ff, 0x6f00e403, 0x6f00e423, A.svc };
+    for ([_]*Machine{ &m, &ref }) |cur| cur.code(pc, &words);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    if (jc.enabled) b.jx.st = jc.never;
+    for (1..words.len + 2) |budget| {
+        for ([_]*Machine{ &m, &ref }) |cur| {
+            cur.regs = .{};
+            cur.regs.pc = pc;
+            cur.regs.x[0] = 0x7ff000007f800001;
+            cur.regs.sp = 0x345678;
+            cur.regs.fpcr = 0x02000000;
+            cur.regs.fpsr = 0x81;
+            cur.cpu.icount = 0;
+        }
+        try t.expectEqual(ref.runRef(budget), m.run(budget));
+        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+    }
+}
+
+test "a64 tier: decoded exits refund the entire tail after complete loop passes" {
+    if (options.a64_ref) return error.SkipZigTest;
+    const pc = 0x10000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    // Load near the page boundary. Either the third iteration faults,
+    // the branch takes a side exit, or the budget runs out mid-block.
+    const words = [_]u32{
+        A.ldrx(2, 1, 0), A.addi(1, 1, 8), A.subsi(0, 0, 1),
+        A.bcond(0, 3),   A.addi(3, 3, 1), A.b(-5),
+        A.svc,
+    };
+    const data = 0x200000;
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.code(pc, &words);
+        cur.mapData(data, 1);
+        @memset(cur.at(data)[3968..4096], 17);
+    }
+    const block = try m.cpu.lookupIn(tier.Blocks, pc);
+    if (jc.enabled) block.jx.st = jc.never;
+    for ([_]u64{ 16, 128 }) |available| {
+        for (0..35) |k| {
+            const budget = if (k == 34) std.math.maxInt(u64) else @as(u64, k);
+            for ([_]*Machine{ &m, &ref }) |cur| {
+                cur.regs = .{};
+                cur.regs.pc = pc;
+                cur.regs.x[0] = 5;
+                cur.regs.x[1] = data + 4096 - available;
+                cur.cpu.icount = 0;
+            }
+            try t.expectEqual(ref.runRef(budget), m.run(budget));
+            try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+            try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+        }
+    }
+}
+
+test "a64 tier: decoded scalar arithmetic matches software FP across lanes, exceptions and rounding modes" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    inline for (.{ u32, u64 }, 0..) |T, size| {
+        const edges = if (T == u32) edgeS else edgeD;
+        for (0..4) |op| {
+            const pc = 0x10000 + (size * 4 + op) * 4096;
+            // FMUL, FDIV, FADD, FSUB S0/D0, S1/D1, S2/D2.
+            const word: u32 = 0x1e22_0820 | @as(u32, @intCast(size << 22)) | @as(u32, @intCast(op << 12));
+            m.code(pc, &.{ word, A.svc });
+            ref.code(pc, &.{ word, A.svc });
+            const block = try m.cpu.lookupIn(tier.Blocks, pc);
+            if (jc.enabled) block.jx.st = jc.never;
+            for (edges) |a| {
+                for (edges) |b| try checkFpModes(T, &m, &ref, pc, a, b);
+            }
+            // Exercise ordinary and widely separated exponents as well as
+            // the special values above. The seed is fixed for replay.
+            var bits: u64 = 0x9aa3ce81db0a4983;
+            for (0..256) |_| {
+                bits = bits *% 6364136223846793005 +% 1;
+                const a: T = @truncate(bits);
+                bits = bits *% 6364136223846793005 +% 1;
+                try checkFpModes(T, &m, &ref, pc, a, @truncate(bits));
+            }
+        }
+    }
+}
+
+test "a64 tier: decoded active paths get bounded credit only with a raised threshold" {
+    const path = @import("../emu/path.zig");
+    if (!kwemu.predecode or !path.learns or kwemu.block_ways < 3) return error.SkipZigTest;
+    const usual_threshold = options.jit_threshold;
+    if (usual_threshold <= 4096 or usual_threshold >= jc.compiled / 4) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const pc = 0x100000;
+    m.code(pc, &.{A.svc});
+    const block = try m.cpu.lookupIn(tier.Blocks, pc);
+    for ([_]u32{ usual_threshold, usual_threshold * 2 }) |threshold| {
+        m.cpu.priv.jit.threshold = threshold;
+        for ([_]u32{ 7, 8, 63 }) |count| {
+            for ([_]bool{ false, true }) |live| {
+                for ([_]u32{ 2, 8, 128, 512, 4096 }, [_]u32{ 1, 1, 16, 128, 1920 }) |initial, limited| {
+                    var ways = [_]kwemu.Block{block.*} ** kwemu.block_ways;
+                    for (&ways, 0..) |*b, i| {
+                        b.pc = pc + i * 4;
+                        b.jx.st = threshold - initial;
+                    }
+                    ways[0].jx.st = threshold - 1;
+                    ways[1].jx.hits = count << 26;
+                    if (!live) ways[1].op = kwemu.op_gone;
+                    try t.expectEqual(@as(usize, 0), jc.victim(m.cpu, &ways, 3));
+                    const aged = if (threshold > usual_threshold and live and count >= 8) limited else initial / 2;
+                    try t.expectEqual(threshold - initial + aged, ways[1].jx.st);
+                    try t.expectEqual(threshold - initial, ways[2].jx.st);
+                }
+            }
+        }
+    }
+}
+
+test "a64 tier: decoded vector arithmetic commits all lanes or falls back without changing any input" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    var program: [256]u32 = undefined;
+    var used: usize = 0;
+    for ([_]u32{ 0x0e22_8420, 0x2e22_8420, 0x0e22_d420, 0x0ea2_d420, 0x2e22_dc20, 0x2e22_fc20 }, 0..) |op, i| {
+        for (0..if (i < 2) @as(usize, 4) else @as(usize, 2)) |size| {
+            for ([_]u32{ 0, 1 << 30 }) |q| {
+                for ([_]u32{ 0, 1, 2 }) |d| {
+                    program[used] = op | q | @as(u32, @intCast(size << 22)) | d;
+                    program[used + 1] = A.svc;
+                    used += 2;
+                }
+            }
+        }
+    }
+    const start = 0x10000;
+    m.code(start, program[0..used]);
+    ref.code(start, program[0..used]);
+    const inputs = [_]u128{
+        0,                                  ~@as(u128, 0),                      0x80000000000000008000000000000000,
+        0x3fc0000040800000400000003f800000, 0x40000000000000003ff8000000000000, 0x400000007f800001400000003f800000,
+        0x3fc0000000000001000000007f800000, 0x7ff00000000000013ff0000000000000, 0x00000000000000014000000000000000,
+        0xff00fffeffff00800000000f0000ffff,
+    };
+    for (0..used / 2) |idx| {
+        const pc = start + 8 * idx;
+        const block = try m.cpu.lookupIn(tier.Blocks, pc);
+        if (jc.enabled) block.jx.st = jc.never;
+        for (inputs) |a| {
+            for (inputs) |b| {
+                for ([_]u32{ 0, c.FPCR_FZ, 1 << 22, c.FPCR_DN }) |fc| {
+                    m.regs = .{};
+                    m.regs.pc = pc;
+                    m.regs.fpcr = fc;
+                    m.regs.fpsr = c.FPSR_IXC | c.FPSR_QC;
+                    m.regs.v[0] = ~@as(u128, 0);
+                    m.regs.v[1] = a;
+                    m.regs.v[2] = b;
+                    ref.regs = m.regs;
+                    ref.cpu.icount = 0;
+                    m.cpu.icount = 0;
+                    try t.expectEqual(ref.runRef(8), m.run(8));
+                    try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                    try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+                }
+            }
+        }
+    }
+}
