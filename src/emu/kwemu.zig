@@ -222,7 +222,10 @@ pub const Block = extern struct {
     /// Bit 7 permits a stable forward edge to continue at the target.
     exit_hint: u8 = 0,
     /// Guest instructions.
-    ninsn: u16,
+    ninsn: u8,
+    /// Set when decoding a new grouped interpreter stream. The compiler
+    /// restores its original tags on the first scan of this nursery copy.
+    planned: bool = false,
     /// 64-byte chunks of the page the block's instructions occupy.
     mask: u64,
     /// JIT tier (-Dkwemu-jit): compile countdown / compiled slot (see

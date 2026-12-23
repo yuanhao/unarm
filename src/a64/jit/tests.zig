@@ -1569,3 +1569,45 @@ test "a64 jit optimizing compiler: mixed-width immediate chains and repeated ope
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }
+
+test "a64 jit optimizing compiler: subtract flags on both widths, conditional arms and exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const vals = [_]u64{ 0, 1, 7, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, ~@as(u64, 0) };
+    // CMP, SUBS, CCMP EQ with a default of 5, and shifted immediate.
+    const insns = [_]u32{ 0xeb02_001f, 0x6b02_001f, 0xeb02_0004, 0x6b02_0004, 0xfa42_0005, 0x7a42_0005, 0xf140_1c1f, 0x7140_1c1f };
+    for (&ms) |*m| {
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (insns, 0..) |op, i| {
+        const pc = 0x10000 + i * 4096;
+        for (&ms) |*m| m.code(pc, &.{ op, svc });
+        for (vals) |left| for (vals) |right| {
+            for ([_]u32{ 0, 0x40000000 }) |nzcv| {
+                for (&ms) |*m| {
+                    m.regs = .{};
+                    m.regs.pc = pc;
+                    m.regs.x[0] = left;
+                    m.regs.x[2] = right;
+                    m.regs.nzcv = nzcv;
+                    m.cpu.icount = 0;
+                }
+                try t.expectEqual(ms[1].runRef(8), ms[0].run(8));
+                try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+            }
+        };
+        if (jc.enabled) {
+            const compiled_block = try ms[0].cpu.lookupIn(tier.Blocks, pc);
+            try t.expect(compiled_block.jx.st >= jc.compiled);
+            try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+        }
+    }
+}
+
+test "a64 jit optimizing compiler: region growth scale for every module length" {
+    for (0..jc.buf_size + 1) |n| {
+        const expected = @max(1, n / 1024 + @as(usize, @intFromBool(n % 1024 >= 512)));
+        try t.expectEqual(@as(u8, @intCast(expected)), jc.growthUnits(n));
+    }
+}

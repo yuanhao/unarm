@@ -184,6 +184,17 @@ pub const cmp_r = cmp_i + 1;
 /// original slots. At a stop, the cursor points at the exact faulting
 /// instruction, including when the preceding slot also starts a pair.
 pub fn plan(items: []ops.Op) void {
+    build(items, false);
+}
+
+// A compiler scan restores the architectural tags. If the interpreter
+// later resumes this block, rebuild its groups once for the current
+// stream. It may now be shorter or start in the tenured ring.
+pub noinline fn restore(items: []ops.Op) void {
+    build(items, true);
+}
+
+inline fn build(items: []ops.Op, comptime restoring: bool) void {
     var prev = @intFromEnum(items[0].h);
     for (1..items.len) |i| {
         const cur = @intFromEnum(items[i].h);
@@ -200,6 +211,10 @@ pub fn plan(items: []ops.Op) void {
                 }
             }
         }
+        // The decoder knows the position of a followed branch. On
+        // re-entry find it by its displacement instead. Validation and
+        // precise fault recovery need to see the branch at that slot.
+        if (restoring and ops.isSide(first.h) and (first.f | first.g) != 0) t = prev;
         first.h = @enumFromInt(t);
         prev = cur;
     }

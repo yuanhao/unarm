@@ -106,6 +106,17 @@ pub const Xfer = extern struct {
 };
 /// Module emit buffer.
 pub const buf_size = 32 * 1024;
+/// The growth threshold can change independently of the installed
+/// module, so cache its size rounded to the nearest KiB. The emitter has a
+/// 32 KiB maximum. Zero would spuriously trigger immediate growth.
+pub inline fn growthUnits(len: usize) u8 {
+    comptime {
+        std.debug.assert((buf_size + 512) / 1024 <= std.math.maxInt(u8));
+    }
+    std.debug.assert(len <= buf_size);
+    return @intCast(@max(1, (len + 512) >> 10));
+}
+
 /// Room for the emission state (`Jit(I).Emit`, the ISA's `EmitExt` with its
 /// planner scratch included), which lives in the CPU rather than on the
 /// kernel stack (16 KiB, no guard).
@@ -301,8 +312,9 @@ pub const State = if (enabled) extern struct {
     /// Per pool entry: virtual page of the region (of the block it was
     /// first compiled for); | page_closed when it takes no further members.
     page: [npool]u64,
-    /// Per pool entry: module size in bytes.
-    size: [npool]u16,
+    /// Compute the per-KiB weight once at installation. Both the
+    /// compiler's transfer path and the slow path read this same value.
+    growth_units: [npool]u8,
     /// AES tables the compiled AES ops read cpu-relative (`AesTab`;
     /// A64's AESE/AESD/AESMC/AESIMC).
     aes: AesTab,
@@ -310,6 +322,10 @@ pub const State = if (enabled) extern struct {
     /// (`CrcTab`; A64's CRC32B/H/W/X, CRC32CB/CH/CW/CX).
     crc: CrcTab,
     buf: [buf_size]u8,
+    /// Cache entries whose instruction groups were opened for emission.
+    /// A fixed bound keeps planning independent of region fan-out.
+    opened: [64]u16,
+    n_opened: u32,
 } else extern struct {};
 
 /// Room for the `Emit` of the module being emitted (`newEmit`), the last
@@ -512,6 +528,7 @@ pub fn init(cpu: *Cpu) void {
     askHost(st);
     st.xfer_log_n = xfer_log_cap + 1;
     clearXfer(cpu);
+    st.n_opened = 0;
     st.region_max = options.jit_region;
     // 0: never (no member counts that many exits)
     st.grow_threshold = if (options.jit_grow == 0) std.math.maxInt(u32) else options.jit_grow;
@@ -629,6 +646,20 @@ pub inline fn memberOf(b: *const Block) usize {
 /// table entry replaced; a cache reset).
 const Why = enum(u8) { grow, exit_grow, clock, ring, other };
 
+/// Keep credit only for a dedicated self-loop removed for space, once
+/// the CPU has already installed a pool of code. The marker is recorded
+/// at emission, never inferred from an arbitrary closed or shortened
+/// region. Code validity, branch history and instruction budgets are
+/// independent of this countdown. Never carry an installed slot forward.
+pub fn afterCapacity(st: *const State, b: *const Block) u32 {
+    const heat = st.threshold;
+    if (!path_engine.learns or st.compiles < npool or heat < 4096 or
+        st.caps & (cap_available | cap_eager) != cap_available or b.jx.st < compiled) return heat;
+    const i = b.jx.st & slot_mask;
+    if (st.page[i] & page_self_loop == 0) return heat;
+    return heat >> 2;
+}
+
 /// Give pool entry `i` back to the host and detach it from its blocks.
 fn freeSlot(cpu: *Cpu, i: usize, why: Why) void {
     const st = &cpu.priv.jit;
@@ -638,7 +669,7 @@ fn freeSlot(cpu: *Cpu, i: usize, why: Why) void {
         const b = &cpu.priv.blocks[m.* - 1];
         if (slotOf(b) == i + 1) {
             dropXfer(cpu, b.pc);
-            b.jx.st = st.threshold; // recompiled when hot again
+            b.jx.st = if (why == .clock) afterCapacity(st, b) else st.threshold;
             if (path_engine.learns) b.jx.hits = 0;
         }
         m.* = 0;
@@ -656,12 +687,12 @@ pub inline fn drop(cpu: *Cpu, b: *Block) void {
 }
 
 /// The tenured ring drops b's ops (kwemu.zig, `tenMakeRoom`): its code goes
-/// as in `drop`, and it is compiled again once it has counted to the
-/// threshold again.
+/// as in `drop`. Retain only the bounded capacity credit.
 pub fn evict(cpu: *Cpu, b: *Block) void {
     if (b.jx.st >= compiled) {
+        const remaining = afterCapacity(&cpu.priv.jit, b);
         dropMember(cpu, b, .ring);
-        b.jx.st = cpu.priv.jit.threshold;
+        b.jx.st = remaining;
     }
 }
 
@@ -1188,6 +1219,9 @@ pub const Region = struct {
 /// State.page flag: the region takes no further members (it did not fit,
 /// or it is a self-loop's module of its own).
 const page_closed: u64 = 1 << 63;
+// A guest page number uses at most 52 bits. Only closed pages get
+// this marker. Open pages still compare equal to the exact page ID.
+const page_self_loop: u64 = 1 << 62;
 
 /// `st` of member m of the region in pool entry i (without ref_bit).
 inline fn memberSt(i: usize, m: usize) u32 {
@@ -1962,22 +1996,12 @@ pub fn Jit(comptime I: type) type {
                     e.get(l_cpu);
                     e.addr();
                     e.mem(W.i64_load32_u, 2, jit_off + @offsetOf(State, "grow_threshold"));
-                    // max(1, size >> 10)
+                    // Zero-extended byte, already clamped to at least 1.
                     e.get(l_cpu);
                     e.get(own);
-                    e.k64(1);
-                    e.op(W.i64_shl);
                     e.op(W.i64_add);
                     e.addr();
-                    e.mem(W.i64_load16_u, 1, jit_off + @offsetOf(State, "size"));
-                    e.k64(10);
-                    e.op(W.i64_shr_u);
-                    e.set(own);
-                    e.k64(1);
-                    e.get(own);
-                    e.get(own);
-                    e.op(W.i64_eqz);
-                    e.op(W.select); // size >> 10 == 0 ? 1 : size >> 10
+                    e.mem(W.i64_load8_u, 0, jit_off + @offsetOf(State, "growth_units"));
                     e.op(W.i64_mul);
                     if (chain_grow_shift != 0) {
                         e.k64(chain_grow_shift);
@@ -2074,6 +2098,9 @@ pub fn Jit(comptime I: type) type {
         noinline fn compile(cpu: *Cpu, b: *Block) bool {
             @branchHint(.cold);
             const st = &cpu.priv.jit;
+            // Flush the worklist even if probing, compaction, or a
+            // pending interrupt makes us abandon this attempt.
+            defer if (@hasDecl(I, "restoreGroups")) I.restoreGroups(cpu);
             if (!I.supported(I.ops(cpu, b)[0])) {
                 b.jx.st = never;
                 st.skips += 1;
@@ -2213,7 +2240,7 @@ pub fn Jit(comptime I: type) type {
             for (rg.idx[0..rg.n]) |x| home = home or cpu.priv.blocks[x].jx.st < compiled;
             if (!home) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
-            st.size[i] = @intCast(len);
+            st.growth_units[i] = growthUnits(len);
             const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm);
             if (r < 0) {
                 if (hot) b.jx.st = never;
@@ -2225,9 +2252,11 @@ pub fn Jit(comptime I: type) type {
             // A self-loop's own module takes no members either: `findRegion` would
             // otherwise pull it into the next region of its page (kbench fp's dgemm
             // loop: 457 MIPS as a member, 540 on its own).
-            if (rg.n == 1 and selfLoop(cpu, b)) closed = true;
+            const standalone = rg.n == 1 and selfLoop(cpu, b);
+            if (standalone) closed = true;
             if (rg.n >= @min(st.region_max, max_members)) closed = true;
-            st.page[i] = page | (if (closed) page_closed else 0);
+            st.page[i] = (page & ~page_self_loop) | (if (closed) page_closed else 0) |
+                (if (standalone) page_self_loop else 0);
             for (0..max_members) |m| {
                 st.members[i][m] = if (m < rg.n) @intCast(rg.idx[m] + 1) else 0;
                 if (m >= rg.n) continue;
@@ -2282,7 +2311,7 @@ pub fn Jit(comptime I: type) type {
             b.jx.hits += 1;
             // A grow recompiles the whole region: the bigger it is, the more exits
             // it takes (grow_threshold per KiB of module).
-            const need = st.grow_threshold *| @max(1, st.size[s] >> 10);
+            const need = st.grow_threshold *| st.growth_units[s];
             if (b.jx.hits < need) return false;
             b.jx.hits = 0;
             // Already a member with this decode: the region stopped before it
@@ -2291,6 +2320,9 @@ pub fn Jit(comptime I: type) type {
             for (st.members[s], st.member_op[s]) |m, o| {
                 if (m == me and o == @as(u16, @truncate(b.op))) return false;
             }
+            // Flush the worklist even if probing, compaction, or a
+            // pending interrupt makes us abandon this attempt.
+            defer if (@hasDecl(I, "restoreGroups")) I.restoreGroups(cpu);
             const limit = @min(st.region_max, max_members);
             var rg: Region = .{ .cpu = cpu };
             for (st.members[s]) |m| {

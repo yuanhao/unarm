@@ -308,11 +308,49 @@ pub const l_va = cm.l_va;
 pub const l_e = cm.l_e;
 pub const l_region = cm.l_region;
 
+// Only mutate the owning cache entry. The compiler also accepts views
+// copied onto the stack, which need no update to the cache metadata.
+fn normalize(cpu: *Cpu, b: *const Block, items: []Op) void {
+    if (!@import("kwemu_options").pairs) return;
+
+    if (!b.planned) return;
+
+    @import("../plan.zig").expand(items);
+    const block_array = &cpu.priv.blocks;
+    const i = (@intFromPtr(b) -% @intFromPtr(block_array)) / @sizeOf(Block);
+    if (i >= block_array.len or &block_array[i] != b) return;
+    block_array[i].planned = false;
+    if (!jc.enabled or kwemu.stats_on) return;
+    const st = &cpu.priv.jit;
+    // Overflow leaves a valid single-op stream. A later compiler
+    // consumer can still read it and every slot remains executable.
+    if (st.n_opened == st.opened.len) return;
+    st.opened[st.n_opened] = @intCast(i);
+    st.n_opened += 1;
+}
+
+// No guest instructions run between gathering a region and returning
+// from the compiler. Rebuild once here instead of testing every block
+// entered by the interpreter. Re-read the current op number and length:
+// a block may have moved, been shortened, or lost its arena allocation.
+pub fn restoreGroups(cpu: *Cpu) void {
+    if (!jc.enabled or kwemu.stats_on or !@import("kwemu_options").pairs) return;
+    const st = &cpu.priv.jit;
+    for (st.opened[0..st.n_opened]) |idx| {
+        const b = &cpu.priv.blocks[idx];
+        if (b.planned or b.pc == ~@as(u64, 0) or b.op == kwemu.op_gone) continue;
+        const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+        @import("../plan.zig").restore(items);
+        b.planned = true;
+    }
+    st.n_opened = 0;
+}
+
 pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
     const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
-    // Nursery tags only guide interpreter dispatch. Recover the exact
+    // Dispatch groups can also cover a compiled hand-back. Recover the exact
     // instruction stream before any compiler consumer or tenured copy.
-    if (@import("kwemu_options").pairs and b.op < cpu.priv.nursery) @import("../plan.zig").expand(items);
+    normalize(cpu, b, items);
     return items;
 }
 
@@ -323,7 +361,7 @@ pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
 pub fn compactTrace(cpu: *Cpu, b: *Block, k: usize) void {
     if (k == 0 or k + 8 > b.ninsn or b.op >= cpu.priv.nursery or b.jx.st == jc.never or b.jx.st >= jc.compiled) return;
     const items = cpu.opArena(Op)[b.op..][0..b.n];
-    if (@import("kwemu_options").pairs) @import("../plan.zig").expand(items);
+    normalize(cpu, b, items);
     const branch_op = &items[k - 1];
     // The branch is still evaluated. If the prediction fails the
     // normal lookup starts at its exact architectural fall-through.

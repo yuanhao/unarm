@@ -848,17 +848,19 @@ inline fn loadImmediate(comptime h: H, cpu: *Cpu, x: [*]u64, w: u64, imm: u64) ?
 }
 
 inline fn compare(comptime immediate: bool, x: [*]u64, left: u64, w: u64, o: [*]const Op) void {
-    // The decoder shifted W operands to bits 63:32. Subtraction
-    // gives C when no borrow occurred. The sign of a - b differs
-    // from a on signed overflow if a and b have opposite signs.
+    // W operands use the upper half so the signed and unsigned
+    // relations below are identical at either architectural width.
     const width = if (immediate) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
     const a = left << width;
     const b = if (immediate) ~o[0].imm else slot(x, w, 3).* << width;
-    const diff = a -% b;
-    const nz = logicFlags(diff);
-    const cy = @as(u32, @intFromBool(a >= b)) << 29;
-    const ov = @as(u32, @intCast(((a ^ b) & (a ^ diff)) >> 63)) << 28;
-    nzcvPtr(x).* = nz | cy | ov;
+    // For CMP, signed less-than is N xor V. Obtain V from that
+    // relation and the wrapped sign, and C from unsigned ordering.
+    // N contributes to bits 3 and 0 before the xor with signed LT.
+    const n: u32 = @intCast((a -% b) >> 63);
+    const less: u32 = @intFromBool(@as(i64, @bitCast(a)) < @as(i64, @bitCast(b)));
+    const zero: u32 = @intFromBool(a == b);
+    const carry: u32 = @intFromBool(a >= b);
+    nzcvPtr(x).* = ((n * 9 ^ less) | (zero << 2) | (carry << 1)) << 28;
 }
 
 /// The first 8 bytes of an op in one load.
@@ -976,6 +978,17 @@ noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u6
             inline 0...P.kinds - 1 => |id| blk: {
                 const h: H = @enumFromInt(id);
                 countOp(cpu, h);
+                if (h == .generic and !kwemu.stats_on) {
+                    // A final generic op is followed by a synthetic goto.
+                    // Keep the single-op callback and its trap handling.
+                    // Advance the cursor only after normal retirement.
+                    while (true) {
+                        const step = doOp(h, w, o, x, cpu, end_pc);
+                        if (step != .cont or o[1].h != h) break :blk step;
+                        o += 1;
+                        w = word(o);
+                    }
+                }
                 if (@import("kwemu_options").runs and !kwemu.stats_on and
                     (h == .ldp64 or h == .stp64 or h == .mov))
                 {

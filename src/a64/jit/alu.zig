@@ -638,49 +638,82 @@ pub fn nzcv(e: *Emit) void {
     materialise(e);
 }
 
+// AArch64 subtraction satisfies signed LT = N xor V. Keep the four
+// flags in i32 while building them, then shift and widen once. The
+// width-normalized A, B and R locals have their sign at bit 63 for
+// both W and X instructions.
+fn subFlags(e: *Emit) void {
+    // N in bits 3 and 0, with signed LT toggling bit 0 to V.
+    e.get(l_fr);
+    e.k64(63);
+    e.op(W.i64_shr_s);
+    e.op(W.i32_wrap);
+    e.k32(9);
+    e.op(W.i32_and);
+    e.get(l_fa);
+    pushB(e);
+    e.op(W.i64_lt_s);
+    e.op(W.i32_xor);
+    // C is no unsigned borrow.
+    e.get(l_fa);
+    pushB(e);
+    e.op(W.i64_ge_u);
+    e.k32(1);
+    e.op(W.i32_shl);
+    e.op(W.i32_or);
+    e.get(l_fr);
+    e.op(W.i64_eqz);
+    e.k32(2);
+    e.op(W.i32_shl);
+    e.op(W.i32_or);
+    e.k32(28);
+    e.op(W.i32_shl);
+    e.op(W.i64_ext_u);
+}
+
 /// Push NZCV (bits 31..28, an i64) computed from the lazy state.
 fn materialise(e: *Emit) void {
     const x = &e.x.alu;
     if (x.kind == .exact) return e.get(cm.l_nzcv);
     e.statInc(jc.Jx.sync_site + e.site);
     e.site = 0; // a sync no caller named is an exit
-    // N: bit 63 of R to bit 31
-    e.get(l_fr);
-    e.k64(32);
-    e.op(W.i64_shr_u);
-    e.k64(0x8000_0000);
-    e.op(W.i64_and);
-    // Z
-    e.get(l_fr);
-    e.op(W.i64_eqz);
-    e.op(W.i64_ext_u);
-    e.k64(30);
-    e.op(W.i64_shl);
-    e.op(W.i64_or);
-    if (x.kind != .logic) {
-        if (x.bk != null and x.bk.? == 0) {
-            if (x.kind == .sub) {
-                e.k64(1 << 29);
+    if (x.kind == .sub and (x.bk == null or x.bk.? != 0)) {
+        subFlags(e);
+    } else {
+        // N: bit 63 of R to bit 31
+        e.get(l_fr);
+        e.k64(32);
+        e.op(W.i64_shr_u);
+        e.k64(0x8000_0000);
+        e.op(W.i64_and);
+        // Z
+        e.get(l_fr);
+        e.op(W.i64_eqz);
+        e.op(W.i64_ext_u);
+        e.k64(30);
+        e.op(W.i64_shl);
+        e.op(W.i64_or);
+        if (x.kind != .logic) {
+            if (x.bk != null and x.bk.? == 0) {
+                if (x.kind == .sub) {
+                    e.k64(1 << 29);
+                    e.op(W.i64_or);
+                }
+            } else {
+                // C
+                carryAdd(e, true);
+                e.op(W.i64_ext_u);
+                e.k64(29);
+                e.op(W.i64_shl);
+                e.op(W.i64_or);
+                // V
+                overflow(e);
+                e.k64(63);
+                e.op(W.i64_shr_u);
+                e.k64(28);
+                e.op(W.i64_shl);
                 e.op(W.i64_or);
             }
-        } else {
-            // C
-            if (x.kind == .sub) {
-                e.get(l_fa);
-                pushB(e);
-                e.op(W.i64_ge_u);
-            } else carryAdd(e, true);
-            e.op(W.i64_ext_u);
-            e.k64(29);
-            e.op(W.i64_shl);
-            e.op(W.i64_or);
-            // V
-            overflow(e);
-            e.k64(63);
-            e.op(W.i64_shr_u);
-            e.k64(28);
-            e.op(W.i64_shl);
-            e.op(W.i64_or);
         }
     }
     if (x.ccmp) {

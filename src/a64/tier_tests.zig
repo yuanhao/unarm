@@ -1687,18 +1687,20 @@ test "a64 tier: decoded comparisons agree with reference on flags, exits and ins
             ref.code(pc, &words);
             const block = try m.cpu.lookupIn(tier.Blocks, pc);
             if (jc.enabled) block.jx.st = jc.never;
-            for (values, 0..) |value, i| {
-                for (1..6) |budget| {
-                    for ([_]*Machine{ &m, &ref }) |cpu| {
-                        cpu.regs = .{};
-                        cpu.regs.pc = pc;
-                        cpu.regs.x[0] = value;
-                        cpu.regs.x[2] = values[values.len - 1 - i];
-                        cpu.cpu.icount = 0;
+            for (values) |value| {
+                for (values) |rhs| {
+                    for (1..6) |budget| {
+                        for ([_]*Machine{ &m, &ref }) |cpu| {
+                            cpu.regs = .{};
+                            cpu.regs.pc = pc;
+                            cpu.regs.x[0] = value;
+                            cpu.regs.x[2] = rhs;
+                            cpu.cpu.icount = 0;
+                        }
+                        try t.expectEqual(ref.runRef(budget), m.run(budget));
+                        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
                     }
-                    try t.expectEqual(ref.runRef(budget), m.run(budget));
-                    try t.expectEqual(ref.cpu.icount, m.cpu.icount);
-                    try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
                 }
             }
         }
@@ -1753,10 +1755,22 @@ test "a64 tier: decoded three-slot exits preserve budgets and survive JIT promot
         }
         if (jc.enabled and promote) {
             try t.expect(b.jx.st >= jc.compiled);
-            const promoted = m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)..][0..b.n];
+            // The promoted copy now alternates between the grouped
+            // interpreter view and the original compiler view.
+            const emit = @import("jit/emit.zig");
+            const stored = m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)..][0..b.n];
+            const before = stored[0..3].*;
+            if (!kwemu.stats_on) {
+                try t.expect(b.planned);
+                try t.expect(@intFromEnum(stored[0].h) >= plan.kinds);
+                try t.expectEqual(@as(u8, plan.cmp_i), @intFromEnum(stored[1].h));
+            }
+            const promoted = emit.ops(m.cpu, b);
             try t.expectEqual(ops.H.add_i, promoted[0].h);
             try t.expectEqual(ops.H.adds_i, promoted[1].h);
             try t.expectEqual(ops.H.bcond_x, promoted[2].h);
+            emit.restoreGroups(m.cpu);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&before), std.mem.asBytes(stored[0..3]));
         }
     }
 }
@@ -2428,5 +2442,179 @@ test "a64 tier: decoded vector arithmetic commits all lanes or falls back withou
                 }
             }
         }
+    }
+}
+
+test "a64 tier: decoded plan is restored once and reset on reuse" {
+    if (!options.pairs or options.a64_ref or !jc.enabled) return error.SkipZigTest;
+    const emit = @import("jit/emit.zig");
+    const plan = @import("plan.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const pc = 0x100000;
+    const words = [_]u32{ A.addi(2, 2, 1), A.addi(2, 2, 2), A.svc };
+    m.code(pc, &words);
+    for (0..2) |_| {
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expect(b.planned);
+        try t.expect(@intFromEnum(m.cpu.opArena(ops.Op)[b.op].h) >= plan.kinds);
+        try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[0].h);
+        try t.expect(!b.planned);
+        try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[1].h);
+        b.pc = ~@as(u64, 0);
+    }
+}
+
+test "a64 tier: decoded compiler probes and promoted tails keep independent entries" {
+    if (!options.pairs or options.a64_ref or !jc.enabled or kwemu.stats_on) return error.SkipZigTest;
+    const emit = @import("jit/emit.zig");
+    const plan = @import("plan.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const pc = 0x100000;
+    const words = [_]u32{ A.addi(2, 2, 1), A.addi(2, 2, 2), A.ldrx(4, 3, 0), A.ldrx(5, 3, 1), A.svc };
+    for ([_]*Machine{ &m, &ref }) |cur| cur.code(pc, &words);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    b.jx.st = jc.never;
+    for (0..2) |stage| {
+        if (stage == 1) m.cpu.tenure(b, emit.slots(b));
+        for ([_]u64{ 0, pc, pc + 4088 }) |addr| {
+            const expanded = emit.ops(m.cpu, b);
+            try t.expectEqual(ops.H.add_i, expanded[0].h);
+            try t.expectEqual(ops.H.ldr64_i, expanded[2].h);
+            try t.expect(!b.planned);
+            emit.restoreGroups(m.cpu);
+            try t.expect(b.planned);
+            for ([_]*Machine{ &m, &ref }) |cur| {
+                cur.regs = .{};
+                cur.regs.pc = pc;
+                cur.regs.x[3] = addr;
+                cur.cpu.icount = 0;
+            }
+            try t.expectEqual(ref.runRef(6), m.run(6));
+            try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+            try t.expect(b.planned);
+            try t.expect(@intFromEnum(m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)].h) >= plan.kinds);
+        }
+    }
+}
+
+test "a64 tier: decoded regrouping retains followed displacements and terminal boundaries" {
+    const plan = @import("plan.zig");
+    for ([_]ops.H{ .cbz_x, .tbz_x, .bcond_x }) |kind| {
+        var items = [_]ops.Op{ .{ .h = kind, .f = 8, .g = 2 }, .{ .h = .ldr64_i }, .{ .h = .ldr64_i }, .{ .h = .goto } };
+        const before = items;
+        plan.restore(&items);
+        try t.expectEqual(kind, items[0].h);
+        try t.expectEqual(@as(u64, 524), ops.nextPc(items[0], 0));
+        try t.expect(@intFromEnum(items[1].h) >= plan.kinds);
+        plan.expand(&items);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&before), std.mem.asBytes(&items));
+    }
+}
+
+test "a64 tier: decoded compiler worklist tolerates eviction and overflow" {
+    if (!options.pairs or options.a64_ref or !jc.enabled or kwemu.stats_on) return error.SkipZigTest;
+    const emit = @import("jit/emit.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const pc = 0x100000;
+    const words = [_]u32{ A.addi(2, 2, 1), A.addi(2, 2, 2), A.svc } ** 65;
+    m.code(pc, &words);
+    for (0..65) |i| {
+        const b = try m.cpu.lookupIn(tier.Blocks, pc + i * 12);
+        try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[0].h);
+        try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[0].h);
+    }
+    const first = try m.cpu.lookupIn(tier.Blocks, pc);
+    const last = try m.cpu.lookupIn(tier.Blocks, pc + 64 * 12);
+    try t.expectEqual(@as(u32, 64), m.cpu.priv.jit.n_opened);
+    first.op = kwemu.op_gone;
+    emit.restoreGroups(m.cpu);
+    try t.expect(!first.planned);
+    try t.expect(!last.planned);
+    try t.expectEqual(@as(u32, 0), m.cpu.priv.jit.n_opened);
+    m.regs.pc = last.pc;
+    m.regs.x[2] = 1;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(4));
+    try t.expectEqual(@as(u64, 4), m.regs.x[2]);
+}
+test "a64 tier: decoded fallback runs refund the precise failing slot" {
+    if (options.a64_ref) return error.SkipZigTest;
+    const pc = 0x100000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    // Two vector moves before an unmapped acquire, counter read or UDF.
+    for ([_]u32{ 0xc8dffc22, 0xd53be042, 0 }, 0..) |last, i| {
+        const ip = pc + i * 4096;
+        const words = [_]u32{ 0x6f00e402, 0x6f07e7ff, last, A.addi(2, 2, 1), A.svc };
+        for ([_]*Machine{ &m, &ref }) |cur| cur.code(ip, &words);
+        const b = try m.cpu.lookupIn(tier.Blocks, ip);
+        if (jc.enabled) b.jx.st = jc.never;
+        for (1..words.len + 2) |budget| {
+            for ([_]*Machine{ &m, &ref }) |cur| {
+                cur.regs = .{};
+                cur.regs.pc = ip;
+                cur.regs.x[1] = 0x400000;
+                cur.cpu.icount = 0;
+            }
+            try t.expectEqual(ref.runRef(budget), m.run(budget));
+            try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+        }
+    }
+}
+
+test "a64 tier: decoded capacity credit is limited to compiled single-block loops" {
+    const path = @import("../emu/path.zig");
+    if (!path.learns or !kwemu.predecode or options.a64_ref) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |loop| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        const pc = 0x100000;
+        m.code(pc, &.{ A.addi(0, 0, 3), if (loop) A.b(-1) else A.svc });
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        b.jx.st = 1;
+        m.regs.pc = pc;
+        _ = m.run(2);
+        try t.expect(b.jx.st >= jc.compiled);
+        try t.expectEqual(@as(u64, 3), m.regs.x[0]);
+        const st = &m.cpu.priv.jit;
+        const caps = st.caps;
+        const installs = st.compiles;
+        const threshold = st.threshold;
+        defer {
+            st.caps = caps;
+            st.compiles = installs;
+            st.threshold = threshold;
+        }
+        st.caps = jc.cap_available;
+        st.threshold = 131072;
+        st.compiles = jc.npool - 1;
+        try t.expectEqual(st.threshold, jc.afterCapacity(st, b));
+        st.compiles += 1;
+        const heat = jc.afterCapacity(st, b);
+        try t.expectEqual(@as(u32, if (loop) 32768 else 131072), heat);
+        st.caps |= jc.cap_eager;
+        try t.expectEqual(st.threshold, jc.afterCapacity(st, b));
+        st.caps = jc.cap_available;
+        st.threshold = 1;
+        try t.expectEqual(@as(u32, 1), jc.afterCapacity(st, b));
+        st.threshold = 131072;
+        jc.evict(m.cpu, b);
+        try t.expectEqual(heat, b.jx.st);
+        b.jx.hits = 0;
+        b.tgen = std.math.maxInt(u64);
+        b.op = kwemu.op_gone;
+        Marks.put(&m, pc, 13);
+        const next = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(heat, next.jx.st);
+        try t.expectEqual(@as(u32, 0), next.jx.hits);
+        try t.expectEqual(@as(u64, 13), try Marks.go(&m, pc));
     }
 }

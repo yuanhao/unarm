@@ -171,6 +171,7 @@ pub const Blocks = struct {
             .op = start,
             .n = @intCast(n),
             .ninsn = @intCast(ninsn),
+            .planned = @import("kwemu_options").pairs,
             .mask = mask,
         };
     }
