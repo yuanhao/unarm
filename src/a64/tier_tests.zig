@@ -2647,3 +2647,22 @@ test "a64 tier: decoded spans compare every word through page end and across a f
     m.at(0x2000c)[0] ^= 1;
     try t.expect(!tier.Blocks.validate(m.cpu, b, b.host, b.op));
 }
+
+test "a64 tier: decoded dispatch preserves high budget bits and exact loop exits" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.code(0x10000, &.{ 0xf100_0400, 0x54ff_ffe1, 0xd400_0001 });
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    for ([_]u64{ 1, 137, 2, 1 }) |times| {
+        m.regs.pc = 0x10000;
+        m.regs.x[0] = times;
+        const before = m.cpu.icount;
+        const budget = std.math.maxInt(u64) - times;
+        try expectEv(&m, mach.EV_SYSCALL, m.run(budget));
+        const count = times * 2 + 1;
+        try t.expectEqual(before + count, m.cpu.icount);
+        try t.expectEqual(budget - count, m.cpu.budget);
+        try t.expectEqual(@as(u64, 0), m.regs.x[0]);
+        try t.expectEqual(@as(u64, 0x1000c), m.regs.pc);
+    }
+}

@@ -506,7 +506,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         x[ops.zr] = 0; // XZR while the ops run (compiled code left pc there)
         // Self-loop passes that fit `cap` run inside runOps.
         const r = opexec.runOps(o, x, cpu, blk, cap);
-        const passes = cap - r.left;
+        const passes = r.extra;
         left -= passes;
         if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
