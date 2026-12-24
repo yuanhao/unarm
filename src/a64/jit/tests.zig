@@ -1611,3 +1611,58 @@ test "a64 jit optimizing compiler: region growth scale for every module length" 
         try t.expectEqual(@as(u8, @intCast(expected)), jc.growthUnits(n));
     }
 }
+
+test "a64 jit optimizing compiler: resume at every member across chained region exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const fast = &ms[0];
+    const ref = &ms[1];
+    // Choose distinct increments so starting at a wrong member is visible
+    // even if the exit lands at the expected PC after a full circuit.
+    const count = 8;
+    for (&ms) |*m| {
+        for (0..count) |i| {
+            const pc: u64 = 0x10000 + i * 0x1000;
+            const dest: u64 = 0x10000 + ((i + 1) % count) * 0x1000;
+            const add: u32 = 0x9100_0000 | (@as(u32, @intCast(i + 1)) << 10);
+            m.code(pc, &.{ add, b(pc + 4, dest) });
+        }
+        m.regs.pc = 0x10000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 2;
+            m.cpu.priv.jit.grow_threshold = 1;
+        }
+    }
+    try t.expectEqual(@as(u32, mach.EV_BUDGET), fast.run(20000));
+    for (0..count) |from| {
+        if (from == count / 2) fast.cpu.flushAll();
+        for (1..38) |limit| {
+            for (&ms) |*m| {
+                m.regs.pc = 0x10000 + from * 0x1000;
+                m.regs.x[0] = 123;
+                m.cpu.icount = 0;
+            }
+            const result = fast.run(limit);
+            try t.expectEqual(ref.runRef(limit), result);
+            try t.expectEqual(ref.cpu.icount, fast.cpu.icount);
+            try t.expectEqual(ref.cpu.budget, fast.cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&fast.regs));
+            if (jc.enabled and limit % 2 == 0) {
+                const last = jc.lastBlock(fast.cpu);
+                try t.expectEqual(@as(u64, 0x10000 + ((from + limit / 2 - 1) % count) * 0x1000), last.pc);
+                // A region may execute a guest member whose home slot
+                // belongs to a different region. Check the actual owner
+                // list of the module that returned to the tier loop.
+                const slot = jc.lastSlot(fast.cpu);
+                try t.expect(slot < jc.npool);
+                const state = &fast.cpu.priv.jit;
+                try t.expect(state.owner[slot] != 0);
+                const found = for (state.members[slot]) |index| {
+                    if (index == 0) break false;
+                    if (&fast.cpu.priv.blocks[index - 1] == last) break true;
+                } else false;
+                try t.expect(found);
+            }
+        }
+    }
+}
