@@ -887,8 +887,38 @@ inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
 pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) Exit {
+    // The shared-memory kernel lowers its Wasm64 object after linking.
+    // Inline here so LLVM can forward the exit fields into the tier loop.
+    // For standalone Wasm, keep the smaller call boundary instead.
+    if (c.smp) return @call(.always_inline, dispatch, .{ o0, x, cpu, block, left0 });
+    // One Wasm i64. Bits 0..2 are the exit, bits 4..10 the final
+    // op index (including a possible goto after word 64). Only the
+    // extra work of a self loop occupies the remaining high bits.
+    const result = @call(.never_inline, dispatch, .{ o0, x, cpu, block, left0 });
+    return .{
+        .next = @enumFromInt(result & 7),
+        .op = o0 + @as(usize, @intCast((result >> 4) & 127)),
+        .extra = result >> 11,
+        .target = 0, // Packed dispatch already published the PC.
+    };
+}
+
+comptime {
+    std.debug.assert(@sizeOf(Op) == 16);
+    std.debug.assert(tier.max_block < 128);
+    for (@typeInfo(Next).@"enum".fields) |field| std.debug.assert(field.value < 8);
+}
+
+fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) if (c.smp) Exit else u64 {
     @setEvalBranchQuota(180000);
     const end_pc = block.end_pc;
+    const pc0 = block.pc;
+    const size: u64 = block.ninsn;
+    // A larger caller budget stays intact in the tier loop. At most
+    // this much extra work fits in a single return value, so yield back
+    // at a full block boundary before the delta could overflow.
+    const packed_limit = @min(left0, std.math.maxInt(u53));
+    var left: u64 = packed_limit;
     var extra: u64 = 0;
     var o = o0;
     const P = @import("plan.zig");
@@ -900,7 +930,8 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
     // code 4-8% faster).
     while (true) {
         groupStat(cpu, 0);
-        var target: u64 = 0;
+        var destination: u64 = 0;
+        const target = if (c.smp) &destination else &x[ops.zr];
         const r: Next = switch (@as(u8, @truncate(w))) {
             inline P.cmp_i, P.cmp_r => |id| blk: {
                 if (!@import("kwemu_options").pairs) unreachable;
@@ -911,7 +942,7 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
                 groupStat(cpu, 4);
                 compare(id == P.cmp_i, x, slot(x, w, 2).*, w, o);
                 o += 1;
-                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, &target);
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
             },
             inline P.forwarded...P.cmp_i - 1 => |id| blk: {
                 if (!@import("kwemu_options").pairs) unreachable;
@@ -931,20 +962,20 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
                 groupStat(cpu, 4);
                 countOp(cpu, .bcond_x);
                 o += 1;
-                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, &target);
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
             },
             inline P.kinds...P.kinds + P.pairs.len - 1 => |id| blk: {
                 if (!@import("kwemu_options").pairs) unreachable;
                 const pair = P.pairs[id - P.kinds];
                 groupStat(cpu, 1);
                 countOp(cpu, pair[0]);
-                const r0 = doOp(pair[0], w, o, x, cpu, end_pc, &target);
+                const r0 = doOp(pair[0], w, o, x, cpu, end_pc, target);
                 if (r0 != .cont) break :blk r0;
                 o += 1;
                 groupStat(cpu, 2);
                 countOp(cpu, pair[1]);
                 if ((pair[0] == .adds_rr or pair[0] == .adds_i) and pair[1] == .bcond_x) groupStat(cpu, 4);
-                const r1 = doOp(pair[1], word(o), o, x, cpu, end_pc, &target);
+                const r1 = doOp(pair[1], word(o), o, x, cpu, end_pc, target);
                 if (pair[1] == .adds_rr or pair[1] == .adds_i or pair[1] == .ands_i) {
                     const id1 = @intFromEnum(o[0].h);
                     if ((id1 >= P.kinds and id1 < P.kinds + 3) or id1 >= P.cmp_i) {
@@ -952,7 +983,7 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
                         groupStat(cpu, 3);
                         countOp(cpu, .bcond_x);
                         if (pair[1] == .adds_rr or pair[1] == .adds_i) groupStat(cpu, 4);
-                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, &target);
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
                     }
                 }
                 break :blk r1;
@@ -966,7 +997,7 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
                     // Keep the single-op callback and its trap handling.
                     // Advance the cursor only after normal retirement.
                     while (true) {
-                        const step = doOp(h, w, o, x, cpu, end_pc, &target);
+                        const step = doOp(h, w, o, x, cpu, end_pc, target);
                         if (step != .cont or o[1].h != h) break :blk step;
                         o += 1;
                         w = word(o);
@@ -980,27 +1011,39 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
                     // after success so faults and code writes still report
                     // the exact slot, even on a mid-block JIT hand-back.
                     while (true) {
-                        const step = doOp(h, w, o, x, cpu, end_pc, &target);
+                        const step = doOp(h, w, o, x, cpu, end_pc, target);
                         if (step != .cont or o[1].h != h) break :blk step;
                         o += 1;
                         w = word(o);
                     }
                 }
-                const next = doOp(h, w, o, x, cpu, end_pc, &target);
+                const next = doOp(h, w, o, x, cpu, end_pc, target);
                 if (@import("kwemu_options").fuse and !kwemu.stats_on and (h == .adds_i or h == .adds_rr)) {
                     // Both operations always have a successor. Leave the
                     // two op slots intact for JIT entries, budgets and
                     // exact side-exit refunds.
                     if (o[1].h == .bcond_x) {
                         o += 1;
-                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, &target);
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
                     }
                 }
                 break :blk next;
             },
         };
         if (r != .cont) {
-            if (r == .done and target == block.pc) {
+            if (!c.smp) {
+                if (r == .done and x[ops.zr] == pc0 and left >= size and tier.quiet(cpu)) {
+                    left -= size;
+                    x[ops.zr] = 0;
+                    o = o0;
+                    w = word(o);
+                    continue;
+                }
+                const bytes: u32 = @intCast(@intFromPtr(o) - @intFromPtr(o0));
+                const result = bytes | @intFromEnum(r);
+                return result | ((packed_limit - left) << 11);
+            }
+            if (r == .done and destination == block.pc) {
                 // A hand-back has left0 == 0. Only self-loops can use
                 // additional countdown credit, so limit them here.
                 const jc = @import("../emu/jitcore.zig");
@@ -1018,7 +1061,7 @@ pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
             }
             // The caller publishes the PC for branch exits. On a
             // trap or fault it computes the exact PC from the op index.
-            return .{ .next = r, .op = o, .extra = extra, .target = target };
+            return .{ .next = r, .op = o, .extra = extra, .target = destination };
         }
         o += 1;
         w = word(o);

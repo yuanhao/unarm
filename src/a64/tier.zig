@@ -499,6 +499,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                     if (first[code].h == .generic) ax(cpu, Ax.hb_class + genClass(first[code].aux()), 1);
                 }
             } else if (blk.jx.st != jc.never) {
+                if (!c.smp) cap = @min(left, blk.jx.st);
                 if (kwemu.stats_on) axReason(cpu, Ax.countdown);
             }
         }
@@ -510,10 +511,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
         if (r.next == .done or r.next == .side) {
-            regs.pc = r.target;
+            if (c.smp) regs.pc = r.target;
             if (path_engine.learns and blk.jx.st -% 1 < jc.compiled - 1 and blk.op != kwemu.op_gone) {
                 const side = if (r.next == .side) (@intFromPtr(r.op) - @intFromPtr(first)) / @sizeOf(Op) + 1 else 0;
-                blk.jx.hits = path_engine.observe(blk.jx.hits, r.target, side);
+                blk.jx.hits = path_engine.observe(blk.jx.hits, if (c.smp) r.target else regs.pc, side);
             }
             if (r.next == .side) {
                 // Side exit after k + 1 instructions: refund the rest.
