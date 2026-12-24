@@ -213,8 +213,7 @@ to clear the CPU, registers and guest RAM in the SDK scratch area.
 Run `npm run bench:dispatch` to exercise shorter blocks. It also accepts
 a separate control SDK after `--`. Both benchmarks accept a second SDK
 path to use as the candidate in place of the local SDK. Only use trusted
-builds. Each dispatch pass runs a ring of 256 ARM64
-blocks 50 times, retiring 163,200 instructions across 12,800 unconditional
+builds. The first two cases run a ring of 256 ARM64 blocks 50 times, retiring 163,200 instructions across 12,800 unconditional
 branches. The block lengths average 12.75 instructions, and 188 of the 256
 blocks have fewer than 16 instructions. The two layouts put identical
 amounts of work on 16 and 256 pages. Every branch crosses a page boundary
@@ -224,6 +223,13 @@ This is a deterministic stress test for block lookup, mapping changes and
 dispatch. Instruction lengths approximate an aggregate warmup histogram.
 All code is synthetic. The test omits the data traffic, conditional exits,
 operating system and scheduling seen in an application.
+
+The fixed-length cases use the same 256 entry addresses on 16 pages.
+Each pass retires 131,072 instructions. The blocks contain 1, 2, 4, 8, 16
+or 32 instructions, including the final branch. The output gives the
+length and number of blocks executed per pass. Shorter blocks replace
+adds with branches. Comparing the same case across builds highlights
+changes in the cost of crossing a block boundary.
 
 The dispatch benchmark also runs a mixed 256-page workload with integer
 operations, loads, stores and taken conditional branches. Each conditional
