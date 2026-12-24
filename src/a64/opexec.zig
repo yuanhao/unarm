@@ -886,13 +886,13 @@ inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
 /// interrupt is pending and no other CPU invalidated code (the poll at
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
-pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64) Exit {
+pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) Exit {
     // A normal block returns a single Wasm i32. The byte difference
     // between two op slots is a multiple of 16, even when the JIT
     // hands back into the middle of a block. Use the low four bits
     // for the reason and an optional full-width loop budget.
     var remaining: u64 = undefined;
-    const result = dispatch(o0, x, cpu, end_pc, pc0, n, left0, &remaining);
+    const result = dispatch(o0, x, cpu, block, left0, &remaining);
     return .{
         .next = @enumFromInt(result & 7),
         .op = o0 + (result >> 4),
@@ -905,8 +905,13 @@ comptime {
     for (@typeInfo(Next).@"enum".fields) |field| std.debug.assert(field.value < 8);
 }
 
-noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64, remaining: *u64) u32 {
+noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64, remaining: *u64) u32 {
     @setEvalBranchQuota(180000);
+    // Carry one validated block pointer across the dispatch boundary.
+    // Snapshot the branch metadata before any op can invalidate code.
+    const end_pc = block.end_pc;
+    const pc0 = block.pc;
+    const n: u64 = block.ninsn;
     var left = left0;
     var o = o0;
     const P = @import("plan.zig");
