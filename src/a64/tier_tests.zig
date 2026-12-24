@@ -2702,3 +2702,28 @@ test "a64 tier: decoded branch destination survives XZR reads, link writes and e
         }
     }
 }
+
+test "a64 tier: decoded entry follows a counter read on a partial block" {
+    if (options.a64_ref) return error.SkipZigTest;
+    const pc = 0x10000;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const words = [_]u32{ 0xd53be042, A.addi(2, 2, 1), A.addi(3, 2, 2), A.svc };
+    for ([_]*Machine{ &m, &ref }) |cur| cur.code(pc, &words);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    try t.expect(b.ninsn > 2);
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    for (1..words.len + 2) |budget| {
+        for ([_]*Machine{ &m, &ref }) |cur| {
+            cur.regs = .{};
+            cur.regs.pc = pc;
+            cur.cpu.icount = 101;
+        }
+        try t.expectEqual(ref.runRef(budget), m.run(budget));
+        try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+        try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+    }
+}

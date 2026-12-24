@@ -398,9 +398,13 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     // from which block, for jit.C.countNext.
     var xk: u32 = 0;
     var xb: *const Block = undefined;
+    // Forward the next block address across the interrupt and epoch polls.
+    // The architectural PC remains visible at every exit.
+    var cursor = regs.pc;
     while (true) {
+        if (c.smp) std.debug.assert(cursor == regs.pc);
         if (left == 0) return stopEvent(cpu, .budget, .budget, 0);
-        const b = cpu.lookupIn(Blocks, regs.pc) catch |e| return switch (e) {
+        const b = cpu.lookupIn(Blocks, if (c.smp) cursor else regs.pc) catch |e| return switch (e) {
             error.Misaligned => event(cpu, .misaligned, 0, regs.pc, 0),
             error.PageFault => event(cpu, .fault, cpu.priv.fault_access, cpu.priv.fault_addr, 0),
         };
@@ -412,6 +416,11 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
             if (jit.C.noteExit(cpu, xs, b)) continue;
         }
         if (b.ninsn > left) {
+            // A single step can also retire a counter read and continue
+            // from inside the trap case. Cover both continuations.
+            defer if (c.smp) {
+                cursor = regs.pc;
+            };
             // Single-step: the budget ends inside this block.
             kwemu.count(cpu, "single_steps", 1);
             const e = decode.step(s) catch {
@@ -484,6 +493,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                         left += blk.ninsn - (code - jc.code_side + 1);
                     }
                     left_region = true;
+                    if (c.smp) cursor = regs.pc;
                     if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .compiled, blk.pc);
                     _ = epochCheck(cpu);
                     continue;
@@ -511,7 +521,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
         if (r.next == .done or r.next == .side) {
-            if (c.smp) regs.pc = r.target;
+            if (c.smp) {
+                cursor = r.target;
+                regs.pc = r.target;
+            }
             if (path_engine.learns and blk.jx.st -% 1 < jc.compiled - 1 and blk.op != kwemu.op_gone) {
                 const side = if (r.next == .side) (@intFromPtr(r.op) - @intFromPtr(first)) / @sizeOf(Op) + 1 else 0;
                 blk.jx.hits = path_engine.observe(blk.jx.hits, if (c.smp) r.target else regs.pc, side);
@@ -556,6 +569,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
             },
         }
         if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .decoded, blk.pc);
+        if (c.smp) cursor = regs.pc;
         _ = epochCheck(cpu);
     }
 }
