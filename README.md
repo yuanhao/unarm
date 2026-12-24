@@ -237,6 +237,24 @@ branch skips a system call. The reference checks include the expected data
 page, final registers and exact instruction count. The reported page count
 covers code pages only. The mixed test uses one additional data page.
 
+### Measure interpreted ARM64 comparisons
+
+After building the SDK, use `npm run bench:comparisons` for a same-build
+control or `npm run bench:comparisons -- /path/to/control.wasm /path/to/candidate.wasm`
+to compare builds. Set `ROUNDS` to an even number from 2 through 100.
+The default is eight measured pairs per layout.
+
+Each scan reads 12,288 input words from a circular table. A match skips
+the rest of the equality tests. Misses update a rolling checksum. The
+test varies the number of comparisons and the distribution of matches.
+The expected flags, instruction count and register values are calculated
+directly from the input. The reference interpreter checks each layout.
+The timed engines use the decoded tier with guest compilation disabled.
+They alternate order, discard two warmup pairs and check every pass.
+The reported percentage is the median change in time within pairs.
+Negative values mean the candidate ran faster. Each layout exercises
+different guest code, so compare builds within the same layout.
+
 ### Measure compiled ARM64 transfers
 
 After building the SDK, run `npm run bench:transfers` as a same-build control.

@@ -197,3 +197,56 @@ export function transferRing(count, length, kind, prefix = 0) {
   result.setBigUint64(256, BigInt(4 * end), true);
   return {regs, event, n, want: n, after, ic: 17n, pages, map};
 }
+
+// Scan 256 input words. A match skips the remaining comparisons and
+// the miss accumulator. Compute the expected state directly from the
+// input values, without executing any of the generated instructions.
+export function compareScan(width, pattern, count = 12288) {
+  if (!Number.isInteger(width) || width < 1 || width > 24 ||
+      !['early', 'mixed', 'miss'].includes(pattern) ||
+      !Number.isInteger(count) || count < 1 || count > 16384) {
+    throw new RangeError('comparison scan dimensions');
+  }
+  const ops = [0xb8637840]; // ldr w0, [x2, x3, lsl #2]
+  const matched = 2 * width + 2;
+  for (let k = 1; k <= width; ++k) {
+    ops.push(0x7100001f | (k << 10)); // cmp w0, #k
+    ops.push(0x54000000 | ((matched - ops.length) << 5)); // b.eq matched
+  }
+  ops.push(0x4ac41c04, // eor w4, w0, w4, ror #7
+    0x8b0000a5,        // matched: add x5, x5, x0
+    0x91000463,        // add x3, x3, #1
+    0x92401c63);       // and x3, x3, #255
+  ops.push(0x14000000 | (-ops.length & 0x03ffffff));
+  const start = new Uint8Array(4096);
+  const input = new DataView(start.buffer);
+  for (let i = 0; i < 256; ++i) {
+    const mixed = (Math.imul(i + 1, 0x9e3779b1) >>> 8) % (width + 4);
+    const v = pattern === 'early' ? 1 : pattern === 'miss' ? (i & 1 ? 0 : width + i + 1) : mixed;
+    input.setUint32(4 * i, v, true);
+  }
+  let n = 0, value = 0, checksum = 0, sum = 0;
+  for (let i = 0; i < count; ++i) {
+    value = input.getUint32(4 * (i & 255), true);
+    sum += value;
+    if (value > 0 && value <= width) {
+      n += 5 + 2 * value;
+    } else {
+      n += 6 + 2 * width;
+      checksum = (value ^ ((checksum >>> 7) | (checksum << 25))) >>> 0;
+    }
+  }
+  const w = windowFor(ops, n);
+  w.pages.push({start});
+  w.map.set(2, [1, 0x53]);
+  new DataView(w.regs.buffer).setBigUint64(16, 8192n, true);
+  w.after.set(w.regs);
+  const end = new DataView(w.after.buffer);
+  end.setBigUint64(0, BigInt(value), true);
+  end.setBigUint64(24, BigInt(count & 255), true);
+  end.setBigUint64(32, BigInt(checksum), true);
+  end.setBigUint64(40, BigInt(sum), true);
+  // Last CMP had a negative, zero, or positive non-borrowing result.
+  end.setUint32(264, (value === 0 ? 8 : value <= width ? 6 : 2) << 28, true);
+  return w;
+}

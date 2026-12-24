@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from './window-replay.mjs';
-import {alias, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop, transferRing} from './replay-fixtures.mjs';
+import {alias, compareScan, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop, transferRing} from './replay-fixtures.mjs';
 
 const module = await WebAssembly.compile(await readFile(new URL('../zig-out/unoarm.wasm', import.meta.url)));
 
@@ -148,4 +148,25 @@ test('compiled transfers preserve register targets, page changes and partial bud
     [8, 0, 'register'], [8, 4, 'other'], [8, 4, 'mixed', 32], [8, 4, 'direct', -1]]) {
     assert.throws(() => transferRing(...args), /transfer ring parameters/);
   }
+});
+
+test('comparison chains keep flags, totals and the exact loop budget across tiers', () => {
+  for (const mode of ['reference', 'decoded', 'jit']) {
+    const engine = createReplay(module, mode);
+    try {
+      for (const pattern of ['early', 'mixed', 'miss']) {
+        for (const width of [1, 7, 24]) {
+          for (const count of [1, 2, 255, 257, 12288]) {
+            const w = compareScan(width, pattern, count);
+            const result = engine.step(prepareWindow(w));
+            assert.equal(result.instructions, w.n);
+            if (mode !== 'jit') assert.equal(result.modules, 0);
+          }
+        }
+      }
+    } finally { engine.close(); }
+  }
+  assert.throws(() => compareScan(25, 'mixed'), RangeError);
+  assert.throws(() => compareScan(2, 'other'), RangeError);
+  assert.throws(() => compareScan(1, 'miss', 16385), RangeError);
 });
