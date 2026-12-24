@@ -225,7 +225,12 @@ pub const Block = extern struct {
     ninsn: u8,
     /// Set when decoding a new grouped interpreter stream. The compiler
     /// restores its original tags on the first scan of this nursery copy.
-    planned: bool = false,
+    layout: packed struct(u8) {
+        planned: bool = false,
+        // Number of consecutive instruction words through the first
+        // folded edge, or the whole block if it is straight-line.
+        span: u7 = 0,
+    } = .{},
     /// 64-byte chunks of the page the block's instructions occupy.
     mask: u64,
     /// JIT tier (-Dkwemu-jit): compile countdown / compiled slot (see

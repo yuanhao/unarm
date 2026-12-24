@@ -1761,7 +1761,7 @@ test "a64 tier: decoded three-slot exits preserve budgets and survive JIT promot
             const stored = m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)..][0..b.n];
             const before = stored[0..3].*;
             if (!kwemu.stats_on) {
-                try t.expect(b.planned);
+                try t.expect(b.layout.planned);
                 try t.expect(@intFromEnum(stored[0].h) >= plan.kinds);
                 try t.expectEqual(@as(u8, plan.cmp_i), @intFromEnum(stored[1].h));
             }
@@ -2456,10 +2456,10 @@ test "a64 tier: decoded plan is restored once and reset on reuse" {
     m.code(pc, &words);
     for (0..2) |_| {
         const b = try m.cpu.lookupIn(tier.Blocks, pc);
-        try t.expect(b.planned);
+        try t.expect(b.layout.planned);
         try t.expect(@intFromEnum(m.cpu.opArena(ops.Op)[b.op].h) >= plan.kinds);
         try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[0].h);
-        try t.expect(!b.planned);
+        try t.expect(!b.layout.planned);
         try t.expectEqual(ops.H.add_i, emit.ops(m.cpu, b)[1].h);
         b.pc = ~@as(u64, 0);
     }
@@ -2484,9 +2484,9 @@ test "a64 tier: decoded compiler probes and promoted tails keep independent entr
             const expanded = emit.ops(m.cpu, b);
             try t.expectEqual(ops.H.add_i, expanded[0].h);
             try t.expectEqual(ops.H.ldr64_i, expanded[2].h);
-            try t.expect(!b.planned);
+            try t.expect(!b.layout.planned);
             emit.restoreGroups(m.cpu);
-            try t.expect(b.planned);
+            try t.expect(b.layout.planned);
             for ([_]*Machine{ &m, &ref }) |cur| {
                 cur.regs = .{};
                 cur.regs.pc = pc;
@@ -2496,7 +2496,7 @@ test "a64 tier: decoded compiler probes and promoted tails keep independent entr
             try t.expectEqual(ref.runRef(6), m.run(6));
             try t.expectEqual(ref.cpu.icount, m.cpu.icount);
             try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
-            try t.expect(b.planned);
+            try t.expect(b.layout.planned);
             try t.expect(@intFromEnum(m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)].h) >= plan.kinds);
         }
     }
@@ -2534,8 +2534,8 @@ test "a64 tier: decoded compiler worklist tolerates eviction and overflow" {
     try t.expectEqual(@as(u32, 64), m.cpu.priv.jit.n_opened);
     first.op = kwemu.op_gone;
     emit.restoreGroups(m.cpu);
-    try t.expect(!first.planned);
-    try t.expect(!last.planned);
+    try t.expect(!first.layout.planned);
+    try t.expect(!last.layout.planned);
     try t.expectEqual(@as(u32, 0), m.cpu.priv.jit.n_opened);
     m.regs.pc = last.pc;
     m.regs.x[2] = 1;
@@ -2617,4 +2617,33 @@ test "a64 tier: decoded capacity credit is limited to compiled single-block loop
         try t.expectEqual(@as(u32, 0), next.jx.hits);
         try t.expectEqual(@as(u64, 13), try Marks.go(&m, pc));
     }
+}
+
+test "a64 tier: decoded spans compare every word through page end and across a fold" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.code(0x10000, &.{A.svc});
+    for (1..65) |n| {
+        const pc = 0x11000 - n * 4;
+        const code = m.at(pc);
+        for (0..n) |i| std.mem.writeInt(u32, code[4 * i ..][0..4], A.addi(2, 2, 1), .little);
+        m.cpu.flushAll();
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        try t.expectEqual(n, @as(usize, b.layout.span));
+        for (0..n) |i| {
+            try t.expectEqual(@as(u64, pc + i * 4), tier.pcAt(m.cpu, b, i));
+            code[4 * i] ^= 1;
+            try t.expect(!tier.Blocks.validate(m.cpu, b, b.host, b.op));
+            code[4 * i] ^= 1;
+        }
+        try t.expect(tier.Blocks.validate(m.cpu, b, b.host, b.op));
+    }
+    m.code(0x20000, &.{ A.addi(0, 0, 1), A.b(2), A.addi(1, 1, 1), A.addi(2, 2, 1), A.svc });
+    const b = try m.cpu.lookupIn(tier.Blocks, 0x20000);
+    try t.expectEqual(@as(u7, 2), b.layout.span);
+    try t.expectEqual(@as(u64, 0x2000c), tier.pcAt(m.cpu, b, 2));
+    m.at(0x20008)[0] ^= 1;
+    try t.expect(tier.Blocks.validate(m.cpu, b, b.host, b.op));
+    m.at(0x2000c)[0] ^= 1;
+    try t.expect(!tier.Blocks.validate(m.cpu, b, b.host, b.op));
 }

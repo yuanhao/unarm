@@ -77,8 +77,28 @@ pub const Blocks = struct {
         const at = cpu.opIndex(index);
         const o = arena[at..][0..b.ninsn];
         const raw: [*]const u32 = @ptrCast(arena + at + b.n);
-        var pc = b.pc;
-        for (o, 0..) |op, k| {
+        // The prefix never crosses a page. Adjacent pairs are compared
+        // together without reading the decoded operands. Trimmed compiled
+        // traces can be shorter than the span recorded at decode time.
+        const span: usize = @min(b.ninsn, b.layout.span);
+        const pairs: [*]align(4) const u64 = @ptrCast(raw);
+        var i: usize = 0;
+        if (comptime @import("builtin").cpu.arch.endian() == .little) {
+            while (i + 8 <= span) : (i += 8) {
+                var diff: u64 = 0;
+                inline for (0..4) |j| {
+                    diff |= Cpu.hostRead(u64, host + 4 * i + j * 8) ^ pairs[i / 2 + j];
+                }
+                if (diff != 0) return false;
+            }
+            while (i + 2 <= span) : (i += 2)
+                if (Cpu.hostRead(u64, host + 4 * i) != pairs[i / 2]) return false;
+        }
+        while (i < span) : (i += 1)
+            if (Cpu.hostRead(u32, host + 4 * i) != raw[i]) return false;
+        if (span == b.ninsn) return true;
+        var pc = if (span == 0) b.pc else ops.nextPc(o[span - 1], b.pc +% (4 * (span - 1)));
+        for (o[span..], span..) |op, k| {
             if (Cpu.hostRead(u32, page + (pc & page_mask)) != raw[k]) return false;
             pc = ops.nextPc(op, pc);
         }
@@ -100,6 +120,7 @@ pub const Blocks = struct {
         var cur = pc;
         var end = false;
         var mask: u64 = 0;
+        var span: usize = max_block;
         var followed: ?ops.H = null;
         const stop: usize = if (kwemu.learn_exit) cpu.priv.stop_hint[hintIndex(pc)] ^ 63 else 63;
         while (n < max_block) {
@@ -124,6 +145,7 @@ pub const Blocks = struct {
                     {
                         cur = ops.followTaken(&d, hx, next);
                         followed = hx;
+                        span = @min(span, n + 1);
                         end = false;
                     } else if (d.imm != pc and n + 1 != (hint & 127)) {
                         d.lo = (d.lo & ~@as(u64, 0xff)) | @intFromEnum(hx);
@@ -136,6 +158,7 @@ pub const Blocks = struct {
                             const link = (next -% vpage); // 4..4096: may be the next page
                             d.lo = ops.opLo(.bl_f, 0, 0, 0, @truncate(link), @truncate(link >> 8), 0, 0);
                         } else d.lo = @intFromEnum(ops.H.b_f);
+                        span = @min(span, n + 1);
                         cur = t;
                         end = false;
                     }
@@ -171,7 +194,7 @@ pub const Blocks = struct {
             .op = start,
             .n = @intCast(n),
             .ninsn = @intCast(ninsn),
-            .planned = @import("kwemu_options").pairs,
+            .layout = .{ .planned = @import("kwemu_options").pairs, .span = @intCast(@min(span, ninsn)) },
             .mask = mask,
         };
     }
@@ -179,8 +202,10 @@ pub const Blocks = struct {
 
 /// pc of the op `k` instructions into block `b`.
 pub fn pcAt(cpu: *Cpu, b: *const Block, k: usize) u64 {
-    var pc = b.pc;
-    for (cpu.opArena(Op)[cpu.opIndex(b.op)..][0..k]) |o| pc = ops.nextPc(o, pc);
+    // The branch at span - 1 still needs to update the PC when k == span.
+    const linear: usize = @min(k, b.layout.span -| 1);
+    var pc = b.pc +% linear * 4;
+    for (cpu.opArena(Op)[cpu.opIndex(b.op)..][linear..k]) |o| pc = ops.nextPc(o, pc);
     return pc;
 }
 

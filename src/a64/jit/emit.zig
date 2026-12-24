@@ -313,13 +313,13 @@ pub const l_region = cm.l_region;
 fn normalize(cpu: *Cpu, b: *const Block, items: []Op) void {
     if (!@import("kwemu_options").pairs) return;
 
-    if (!b.planned) return;
+    if (!b.layout.planned) return;
 
     @import("../plan.zig").expand(items);
     const block_array = &cpu.priv.blocks;
     const i = (@intFromPtr(b) -% @intFromPtr(block_array)) / @sizeOf(Block);
     if (i >= block_array.len or &block_array[i] != b) return;
-    block_array[i].planned = false;
+    block_array[i].layout.planned = false;
     if (!jc.enabled or kwemu.stats_on) return;
     const st = &cpu.priv.jit;
     // Overflow leaves a valid single-op stream. A later compiler
@@ -338,10 +338,10 @@ pub fn restoreGroups(cpu: *Cpu) void {
     const st = &cpu.priv.jit;
     for (st.opened[0..st.n_opened]) |idx| {
         const b = &cpu.priv.blocks[idx];
-        if (b.planned or b.pc == ~@as(u64, 0) or b.op == kwemu.op_gone) continue;
+        if (b.layout.planned or b.pc == ~@as(u64, 0) or b.op == kwemu.op_gone) continue;
         const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
         @import("../plan.zig").restore(items);
-        b.planned = true;
+        b.layout.planned = true;
     }
     st.n_opened = 0;
 }
