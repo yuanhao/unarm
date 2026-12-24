@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from './window-replay.mjs';
-import {alias, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop} from './replay-fixtures.mjs';
+import {alias, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop, transferRing} from './replay-fixtures.mjs';
 
 const module = await WebAssembly.compile(await readFile(new URL('../zig-out/unoarm.wasm', import.meta.url)));
 
@@ -128,4 +128,24 @@ test('fixed ring changes block count at the same PCs and retired instruction cou
     } finally { engine.close(); }
   }
   for (const length of [0, 3, 64, 1.5]) assert.throws(() => fixedRing(length), /fixed ring length/);
+});
+
+test('compiled transfers preserve register targets, page changes and partial budgets', () => {
+  for (const kind of ['direct', 'register', 'mixed']) {
+    for (const mode of ['reference', 'decoded', 'jit']) {
+      const engine = createReplay(module, mode);
+      try {
+        for (const offset of [0, 1, 3, 4, 17, 31]) {
+          const w = transferRing(8, 4, kind, offset);
+          const got = engine.step(prepareWindow(w));
+          assert.equal(got.instructions, w.n);
+          if (mode === 'jit' && offset === 31) assert(got.modules > 0);
+        }
+      } finally { engine.close(); }
+    }
+  }
+  for (const args of [[1, 4, 'direct'], [25, 4, 'register'], [8, 33, 'mixed'],
+    [8, 0, 'register'], [8, 4, 'other'], [8, 4, 'mixed', 32], [8, 4, 'direct', -1]]) {
+    assert.throws(() => transferRing(...args), /transfer ring parameters/);
+  }
 });

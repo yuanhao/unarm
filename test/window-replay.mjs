@@ -88,6 +88,7 @@ export function createReplay(module, mode = 'jit') {
   state.setBigUint64(0, BigInt(ram), true);
   let closed = false;
   return {
+    get chaining() { return jit.stats.chaining; },
     step(window) {
       check(!closed, 'replay closed');
       const {frames, tables, ic, want, n, event, after} = window;

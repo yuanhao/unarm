@@ -236,3 +236,20 @@ operations, loads, stores and taken conditional branches. Each conditional
 branch skips a system call. The reference checks include the expected data
 page, final registers and exact instruction count. The reported page count
 covers code pages only. The mixed test uses one additional data page.
+
+### Measure compiled ARM64 transfers
+
+After building the SDK, run `npm run bench:transfers` as a same-build control.
+Use `npm run bench:transfers -- /path/to/control.wasm /path/to/candidate.wasm`
+to compare two SDKs on a Wasm host with tail calls. Set `ROUNDS` to an even
+number from 2 through 100. The default is eight measured pairs per layout.
+
+Each fixture puts one block on each of 8 to 24 pages. It varies direct and
+register branches, block length and the final instruction budget. Both
+reference engines check the hand-computed result. Each timed engine starts
+fresh, warms for ten passes, then measures twelve passes with the same
+compilation history. Every pass checks the architectural state, memory,
+event and remaining budget. The output records warmup installs, additional
+compiles during timing and paired time changes. Negative values mean less
+time. A region can contain several blocks, so a guest branch need not cross
+a Wasm module boundary.

@@ -155,3 +155,45 @@ function ring(pageCount, turns, mixed, fixed = 0) {
   }
   return w;
 }
+
+// Give every block its own executable page and an independently known
+// destination. BR reads X1..X24, while each non-branch increments X0.
+// Stop after whole circuits plus a chosen prefix, including mid-block.
+export function transferRing(count, length, kind, prefix = 0) {
+  if (!Number.isInteger(count) || count < 2 || count > 24 ||
+      !Number.isInteger(length) || length < 2 || length > 32 ||
+      !['direct', 'register', 'mixed'].includes(kind) ||
+      !Number.isInteger(prefix) || prefix < 0 || prefix >= count * length) {
+    throw new RangeError('transfer ring parameters');
+  }
+  const circuit = count * length;
+  const n = Math.ceil(524288 / circuit) * circuit + prefix;
+  const regs = new Uint8Array(800);
+  const event = new Uint8Array(24);
+  const pages = [], map = new Map();
+  const word = i => (i + 1) * 1024 + 13 * i;
+  const initial = new DataView(regs.buffer);
+  initial.setBigUint64(256, 4096n, true);
+  for (let i = 0; i < count; ++i) {
+    const start = new Uint8Array(4096);
+    const code = new DataView(start.buffer);
+    const base = word(i) % 1024;
+    for (let j = 0; j < length - 1; ++j) code.setUint32(4 * (base + j), 0x91000400, true);
+    const target = word((i + 1) % count);
+    const offset = target - (word(i) + length - 1);
+    let branch = 0x14000000 | (offset & 0x03ffffff);
+    if (kind === 'register' || (kind === 'mixed' && i % 4 === 3)) {
+      initial.setBigUint64(8 * (i + 1), BigInt(4 * target), true);
+      branch = 0xd61f0000 | ((i + 1) << 5);
+    }
+    code.setUint32(4 * (base + length - 1), branch, true);
+    pages.push({start});
+    map.set(i + 1, [i, 0x5b]);
+  }
+  const after = regs.slice();
+  const result = new DataView(after.buffer);
+  result.setBigUint64(0, BigInt(n - Math.floor(n / length)), true);
+  const end = word(Math.floor(prefix / length)) + prefix % length;
+  result.setBigUint64(256, BigInt(4 * end), true);
+  return {regs, event, n, want: n, after, ic: 17n, pages, map};
+}

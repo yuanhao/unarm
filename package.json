@@ -13,6 +13,7 @@
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",
     "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
+    "bench:transfers": "node examples/measure-transfers.mjs",
     "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
     "bench:replay": "node examples/measure-window-replay.mjs",
     "test:compiler": "sh scripts/engine.sh test-compiler",
