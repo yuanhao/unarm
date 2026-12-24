@@ -46,7 +46,7 @@ pub const Next = enum(u8) {
 
 /// How `runOps` ended: the op that did not continue, and the extra
 /// instructions executed by self-loop passes.
-pub const Exit = struct { next: Next, op: [*]const Op, extra: u64 };
+pub const Exit = struct { next: Next, op: [*]const Op, extra: u64, target: u64 };
 
 const ones: u64 = std.math.maxInt(u64);
 
@@ -887,35 +887,9 @@ inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
 pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) Exit {
-    // One Wasm i64. Bits 0..2 are the exit, bits 4..10 the final
-    // op index (including a possible goto after word 64). Only the
-    // extra work of a self loop occupies the remaining high bits.
-    const result = dispatch(o0, x, cpu, block, left0);
-    return .{
-        .next = @enumFromInt(result & 7),
-        .op = o0 + @as(usize, @intCast((result >> 4) & 127)),
-        .extra = result >> 11,
-    };
-}
-
-comptime {
-    std.debug.assert(@sizeOf(Op) == 16);
-    std.debug.assert(tier.max_block < 128);
-    for (@typeInfo(Next).@"enum".fields) |field| std.debug.assert(field.value < 8);
-}
-
-noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) u64 {
     @setEvalBranchQuota(180000);
-    // Carry one validated block pointer across the dispatch boundary.
-    // Snapshot the branch metadata before any op can invalidate code.
     const end_pc = block.end_pc;
-    const pc0 = block.pc;
-    const n: u64 = block.ninsn;
-    // A larger caller budget stays intact in the tier loop. At most
-    // this much extra work fits in a single return value, so yield back
-    // at a full block boundary before the delta could overflow.
-    const limit = @min(left0, std.math.maxInt(u53));
-    var left: u64 = limit;
+    var extra: u64 = 0;
     var o = o0;
     const P = @import("plan.zig");
     var w = word(o);
@@ -1026,18 +1000,25 @@ noinline fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.
             },
         };
         if (r != .cont) {
-            if (r == .done and target == pc0 and left >= n and tier.quiet(cpu)) {
-                left -= n;
-                o = o0;
-                w = word(o);
-                continue;
+            if (r == .done and target == block.pc) {
+                // A hand-back has left0 == 0. Only self-loops can use
+                // additional countdown credit, so limit them here.
+                const jc = @import("../emu/jitcore.zig");
+                const limit: u64 = if (jc.enabled and block.jx.st != jc.never)
+                    @min(left0, block.jx.st)
+                else
+                    left0;
+                const n = block.ninsn;
+                if (limit - extra >= n and tier.quiet(cpu)) {
+                    extra += n;
+                    o = o0;
+                    w = word(o);
+                    continue;
+                }
             }
-            // Slot 32 remains zero for another self-loop pass. Publish a
-            // branch target only when returning to the tier loop.
-            if (r == .done or r == .side) x[ops.zr] = target;
-            const bytes: u32 = @intCast(@intFromPtr(o) - @intFromPtr(o0));
-            const result = bytes | @intFromEnum(r);
-            return result | ((limit - left) << 11);
+            // The caller publishes the PC for branch exits. On a
+            // trap or fault it computes the exact PC from the op index.
+            return .{ .next = r, .op = o, .extra = extra, .target = target };
         }
         o += 1;
         w = word(o);
