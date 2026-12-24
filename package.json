@@ -12,7 +12,8 @@
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",
-    "test": "node --test test/sdk.test.mjs",
+    "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
+    "bench:replay": "node examples/measure-window-replay.mjs",
     "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
     "bench:decoded": "node examples/measure-decoded.mjs",

@@ -182,3 +182,30 @@ The helper compares both C headers before building. It writes the two libraries 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.
+
+### Replay identical ARM64 work
+
+After `npm run build`, use `npm run bench:replay` for a same-build control.
+Supply `npm run bench:replay -- /path/to/control/unoarm.wasm` to compare a
+second trusted ABI 7 SDK build with the local engine. The control appears
+first in each output array. A negative paired percentage means the local
+engine completed the same work in less time.
+
+The synthetic workload visits 32 different loop lengths and exercises a
+page alias, a fault and a system call. Each window starts at exception
+return with a fresh mapping and a cleared reservation. Within a pass and
+across repeated passes, each CPU retains its own decoded blocks and JIT
+state. Each round creates fresh CPUs and alternates their timing order.
+One preliminary round warms the host and is excluded.
+
+Both reference interpreters check the fixtures. Every timed call must match
+all 800 register bytes, the 24-byte event, the remaining budget, the
+instruction counter and every byte of the mapped frames. Timings cover
+`kw_run`, including compilation. Setup and checking happen outside that
+interval. The standalone SDK and the browser kernel use different Wasm
+memory layouts. Use an application benchmark to confirm a speedup.
+
+The helper in `test/window-replay.mjs` accepts trusted in-memory fixtures
+only. It never needs a browser profile or guest snapshot. Keep the fixture
+bytes unchanged until the last replay. Call `close()` in a `finally` block
+to clear the CPU, registers and guest RAM in the SDK scratch area.
