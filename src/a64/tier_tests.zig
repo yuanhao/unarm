@@ -2727,3 +2727,111 @@ test "a64 tier: decoded entry follows a counter read on a partial block" {
         try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
     }
 }
+
+test "a64 tier: decoded comparison chains keep flags and exact charge across page branches" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    const dest = 0x30000;
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.code(dest, &.{
+            A.cbz(31, 2), // XZR after crossing a block boundary
+            A.svc,
+            A.strw(0, 2, 0),
+            A.strw(1, 2, 1), // may fault after the first store
+            A.svc,
+        });
+        cur.mapData(0x40000, 1);
+    }
+    for (0..16) |cnd| {
+        const pc = 0x10000 + cnd * 4096;
+        const cond: u32 = @intCast(cnd);
+        for ([_]*Machine{ &m, &ref }) |cur| {
+            cur.code(pc, &.{
+                A.subsi(31, 0, 1), A.bcond(cond, 5),
+                A.subsi(31, 0, 2), A.bcond(cond, 3),
+                0x6b01_001f, // cmp w0, w1
+                A.bcond(cond, 2),
+                A.addi(4, 4, 1),
+                0xd61f_0060, // br x3
+            });
+        }
+        for ([_]u64{ 0, 1, 2, 3, 0x8000_0000, 0x8000_0000_0000_0000, std.math.maxInt(u64) }) |value| {
+            for (0..16) |budget| {
+                for ([_]*Machine{ &m, &ref }) |cur| {
+                    cur.regs = .{};
+                    cur.regs.pc = pc;
+                    cur.regs.x[0] = value;
+                    cur.regs.x[1] = 1;
+                    cur.regs.x[2] = if (budget & 1 == 0) 0x40ffc else 0x40ff8;
+                    cur.regs.x[3] = dest;
+                    cur.cpu.icount = 97;
+                    @memset(cur.at(0x40ff8)[0..8], 0xaa);
+                }
+                const expected = ref.runRef(budget);
+                try t.expectEqual(expected, m.run(budget));
+                if (expected == mach.EV_FAULT) try t.expectEqual(ref.cpu.ev.addr, m.cpu.ev.addr);
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+                try t.expectEqualSlices(u8, ref.at(0x40ff8)[0..8], m.at(0x40ff8)[0..8]);
+            }
+        }
+    }
+}
+
+test "a64 tier: decoded logical and arithmetic inputs keep width and sign through word loads" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    const pc = 0x10000;
+    const data = 0x40000;
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.mapData(data, 1);
+        cur.code(pc, &.{
+            0xb940_0003, // ldr w3, [x0]
+            0xb980_0004, // ldrsw x4, [x0]
+            0xb880_4405, // ldrsw x5, [x0], #4
+            0xb8a2_6806, // ldrsw x6, [x0, x2]
+            0x8a01_0067, // and x7, x3, x1
+            0xaa01_0088, // orr x8, x4, x1
+            0xca01_00a9, // eor x9, x5, x1
+            0x0a21_08ca, // bic w10, w6, w1, lsl #2
+            0x2ae1_1c6b, // orn w11, w3, w1, ror #7
+            0xca61_3c8c, // eon x12, x4, x1, lsr #15
+            0x9240_1c2d, // and x13, x1, #255
+            0x3200_1c2e, // orr w14, w1, #255
+            0xd240_1c2f, // eor x15, x1, #255
+            0x8b01_0070, // add x16, x3, x1
+            0x4b01_0091, // sub w17, w4, w1
+            0x0b41_1052, // add w18, w2, w1, lsr #4
+            0xcb81_10b3, // sub x19, x5, x1, asr #4
+            A.svc,
+        });
+    }
+    const inputs = [_]u64{ 0, 1, 0xffff_ffff, 0x8000_0000, 0x8000_0000_7fff_ffff, std.math.maxInt(u64) };
+    for (inputs) |mem| {
+        for (inputs) |arg| {
+            for (0..20) |budget| {
+                for ([_]*Machine{ &m, &ref }) |cur| {
+                    cur.regs = .{};
+                    cur.regs.pc = pc;
+                    cur.regs.x[0] = data;
+                    cur.regs.x[1] = arg;
+                    cur.cpu.icount = 0;
+                    std.mem.writeInt(u64, cur.at(data)[0..8], mem, .little);
+                }
+                try t.expectEqual(ref.runRef(budget), m.run(budget));
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+            }
+        }
+    }
+}

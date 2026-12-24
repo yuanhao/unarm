@@ -70,6 +70,12 @@ inline fn nzcvPtr(x: [*]u64) *u32 {
 inline fn all(v: u64) u64 {
     return 0 -% v;
 }
+// The decoder encodes AND, EOR and ORR as 1, 2 and 3. Select
+// between full results instead of constructing two 64-bit masks.
+inline fn logical(a: u64, b: u64, mode: u64) u64 {
+    const op = mode & 3;
+    return if (op == 1) a & b else if (op == 2) a ^ b else a | b;
+}
 inline fn condTaken(x: [*]u64, mask: u64) bool {
     return (mask >> @intCast(nzcvPtr(x).* >> 28)) & 1 != 0;
 }
@@ -96,10 +102,15 @@ inline fn op2(v: u64, s1: u6, s2: u6, mask: u64) u64 {
     return @as(u64, @bitCast(t >> s2)) & mask;
 }
 /// Load result: sign extension by d (0 = none) and a 32-bit mask by g.
-inline fn ext(v: u64, w: u64) u64 {
+inline fn ext(value: anytype, w: u64) u64 {
+    const v: u64 = value;
     const s = sh(w, 4);
     const t: i64 = @bitCast(v << s);
-    return @as(u64, @bitCast(t >> s)) & (ones >> @intCast((w >> 51) & 32));
+    const result: u64 = @bitCast(t >> s);
+    // Word loads are either LDR Wt (already zero extended) or
+    // LDRSW Xt. Only byte and halfword forms can sign extend to Wt.
+    if (@TypeOf(value) == u32) return result;
+    return result & (ones >> @intCast((w >> 51) & 32));
 }
 
 inline fn Width(comptime h: H) type {
@@ -494,7 +505,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         .logic_i => {
             const a = slot(x, w, 2).*;
             const e = fld(w, 5);
-            slot(x, w, 1).* = (((a & imm) & all(e & 1)) | ((a ^ imm) & all(e >> 1))) & (ones >> sh(w, 4));
+            slot(x, w, 1).* = logical(a, imm, e) & (ones >> sh(w, 4));
             return .cont;
         },
         .ands_i => {
@@ -505,8 +516,9 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         },
         .addsub_r => {
             const g = fld(w, 7);
-            const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm) ^ all(g & 1);
-            slot(x, w, 1).* = (slot(x, w, 2).* +% b +% (g & 1)) & (ones >> @intCast((g & 8) << 2));
+            const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm);
+            const a = slot(x, w, 2).*;
+            slot(x, w, 1).* = (if (g & 1 == 0) a +% b else a -% b) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .addsubs_r => {
@@ -520,8 +532,9 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         },
         .add_rr => {
             const g = fld(w, 7);
-            const b = slot(x, w, 3).* ^ all(g & 1);
-            slot(x, w, 1).* = (slot(x, w, 2).* +% b +% (g & 1)) & (ones >> @intCast((g & 8) << 2));
+            const b = slot(x, w, 3).*;
+            const a = slot(x, w, 2).*;
+            slot(x, w, 1).* = (if (g & 1 == 0) a +% b else a -% b) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .adds_rr => {
@@ -536,7 +549,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             const g = fld(w, 7);
             const a = slot(x, w, 2).*;
             const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm) ^ all((g >> 2) & 1);
-            slot(x, w, 1).* = (((a & b) & all(g & 1)) | ((a ^ b) & all((g >> 1) & 1))) & (ones >> @intCast((g & 8) << 2));
+            slot(x, w, 1).* = logical(a, b, g) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .logic_ror => {
@@ -546,7 +559,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             const v = slot(x, w, 3).*;
             const b = std.math.rotr(u64, (v & m) | ((v << cw) & ~m), sh(w, 4)) ^ all((g >> 2) & 1);
             const a = slot(x, w, 2).*;
-            slot(x, w, 1).* = (((a & b) & all(g & 1)) | ((a ^ b) & all((g >> 1) & 1))) & m;
+            slot(x, w, 1).* = logical(a, b, g) & m;
             return .cont;
         },
         .ands_r => {
