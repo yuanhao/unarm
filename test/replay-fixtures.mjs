@@ -87,14 +87,21 @@ export function mixedRing(turns = 50) {
   return ring(256, turns, true);
 }
 
-function ring(pageCount, turns, mixed) {
+// Vary branch frequency at fixed guest work and fixed entry addresses.
+// Each block is followed by a block on another executable page.
+export function fixedRing(length) {
+  if (![1, 2, 4, 8, 16, 32].includes(length)) throw new RangeError('fixed ring length');
+  return ring(16, 512 / length, false, length);
+}
+
+function ring(pageCount, turns, mixed, fixed = 0) {
   const lengths = [];
   for (const [blocks, words] of [[13, 13], [35, 95], [73, 391], [67, 744], [43, 934], [19, 703], [6, 384]]) {
     for (let i = 0; i < blocks; ++i) {
       lengths.push(Math.floor(words / blocks) + Number(i < words % blocks));
     }
   }
-  const w = windowFor([], 3264 * turns);
+  const w = windowFor([], (fixed ? 256 * fixed : 3264) * turns);
   w.map.clear();
   w.pages = [];
   const offsets = [];
@@ -106,9 +113,9 @@ function ring(pageCount, turns, mixed) {
   // An odd stride visits each length exactly once, in a mixed order.
   const path = lengths.map((_, i) => {
     const frame = i % pageCount;
-    const length = lengths[(i * 137) % lengths.length];
+    const length = fixed || lengths[(i * 137) % lengths.length];
     const word = offsets[frame];
-    offsets[frame] += length;
+    offsets[frame] += fixed ? 47 : length;
     if (offsets[frame] > 1024) throw new RangeError('ring crosses page');
     return {frame, word, length, pc: (frame + 1) * 1024 + word};
   });

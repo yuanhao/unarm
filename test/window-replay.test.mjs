@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from './window-replay.mjs';
-import {alias, dispatchRing, fault, loop, mixedRing, syscall, spanLoop} from './replay-fixtures.mjs';
+import {alias, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop} from './replay-fixtures.mjs';
 
 const module = await WebAssembly.compile(await readFile(new URL('../zig-out/unoarm.wasm', import.meta.url)));
 
@@ -114,4 +114,18 @@ test('mixed ring preserves the data page and never executes the untaken syscall'
     } finally { engine.close(); }
   }
   assert.throws(() => mixedRing(307), /ring dimensions/);
+});
+
+test('fixed ring changes block count at the same PCs and retired instruction count', () => {
+  for (const mode of ['reference', 'decoded', 'jit']) {
+    const engine = createReplay(module, mode);
+    try {
+      for (const length of [1, 2, 4, 8, 16, 32]) {
+        const w = fixedRing(length);
+        assert.equal(new DataView(w.after.buffer).getBigUint64(0, true), BigInt(131072 - 131072 / length));
+        assert.equal(engine.step(prepareWindow(w)).instructions, 131072);
+      }
+    } finally { engine.close(); }
+  }
+  for (const length of [0, 3, 64, 1.5]) assert.throws(() => fixedRing(length), /fixed ring length/);
 });
