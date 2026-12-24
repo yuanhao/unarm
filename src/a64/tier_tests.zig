@@ -2666,3 +2666,39 @@ test "a64 tier: decoded dispatch preserves high budget bits and exact loop exits
         try t.expectEqual(@as(u64, 0x1000c), m.regs.pc);
     }
 }
+
+test "a64 tier: decoded branch destination survives XZR reads, link writes and exact budgets" {
+    if (options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const pc = 0x10000;
+    // BLR x30 reads the old link and sets it to pc + 4. A self-loop thus
+    // takes the second branch to a different destination. CBZ XZR must
+    // still take its branch even after the PC changed.
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.code(pc, &.{
+            0xd63f_03c0, // blr x30
+            0xb400_005f, // cbz xzr, +8
+            0xd400_0001, // svc #0
+            0x9100_0400, // add x0, x0, #1
+            0xd400_0001, // svc #0
+        });
+    }
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    for ([_]u64{ pc, pc + 4, pc + 8, 0xab00_0000_0001_000c, pc + 1, 0 }) |dest| {
+        for (0..8) |budget| {
+            for ([_]*Machine{ &m, &ref }) |cur| {
+                cur.regs = .{};
+                cur.regs.pc = pc;
+                cur.regs.x[30] = dest;
+                cur.cpu.icount = 0;
+            }
+            try t.expectEqual(ref.runRef(budget), m.run(budget));
+            try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+            try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+        }
+    }
+}
