@@ -67,3 +67,46 @@ export function spanLoop(vpn, length, iterations) {
   new DataView(w.after.buffer).setBigUint64(0, BigInt(iterations * (length - 1)), true);
   return w;
 }
+
+// Each block ends with an unconditional branch to another page. The ring
+// returns to its first PC without a self-loop. The histogram approximates
+// the instruction-weighted length bands of a whole-browser warmup run.
+// Both layouts execute exactly the same number of adds and branches.
+export function dispatchRing(pageCount = 16, turns = 50) {
+  if (![16, 256].includes(pageCount) || !Number.isInteger(turns) ||
+      turns < 1 || turns * 3264 > 1_000_000) throw new RangeError('ring dimensions');
+  const lengths = [];
+  for (const [blocks, words] of [[13, 13], [35, 95], [73, 391], [67, 744], [43, 934], [19, 703], [6, 384]]) {
+    for (let i = 0; i < blocks; ++i) {
+      lengths.push(Math.floor(words / blocks) + Number(i < words % blocks));
+    }
+  }
+  const w = windowFor([], 3264 * turns);
+  w.map.clear();
+  w.pages = [];
+  const offsets = [];
+  for (let i = 0; i < pageCount; ++i) {
+    w.pages.push({start: new Uint8Array(4096)});
+    w.map.set(i + 1, [i, 0x5b]);
+    offsets.push(pageCount === 256 ? (i * 53) % 89 : 0);
+  }
+  // An odd stride visits each length exactly once, in a mixed order.
+  const path = lengths.map((_, i) => {
+    const frame = i % pageCount;
+    const length = lengths[(i * 137) % lengths.length];
+    const word = offsets[frame];
+    offsets[frame] += length;
+    if (offsets[frame] > 1024) throw new RangeError('ring crosses page');
+    return {frame, word, length, pc: (frame + 1) * 1024 + word};
+  });
+  for (const [i, block] of path.entries()) {
+    const {frame, word, length, pc} = block;
+    const page = new DataView(w.pages[frame].start.buffer);
+    for (let j = 0; j < length - 1; ++j) page.setUint32((word + j) * 4, 0x91000400, true);
+    const target = path[(i + 1) % path.length].pc;
+    const displacement = target - (pc + length - 1);
+    page.setUint32((word + length - 1) * 4, 0x14000000 | (displacement & 0x03ffffff), true);
+  }
+  new DataView(w.after.buffer).setBigUint64(0, 3008n * BigInt(turns), true);
+  return w;
+}

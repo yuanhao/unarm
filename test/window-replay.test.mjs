@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from './window-replay.mjs';
-import {alias, fault, loop, syscall, spanLoop} from './replay-fixtures.mjs';
+import {alias, dispatchRing, fault, loop, syscall, spanLoop} from './replay-fixtures.mjs';
 
 const module = await WebAssembly.compile(await readFile(new URL('../zig-out/unoarm.wasm', import.meta.url)));
 
@@ -57,4 +57,47 @@ test('reject invalid frame references, permissions and virtual addresses', () =>
   assert.throws(() => prepareWindow(sparse), /window size/);
   sparse.map.delete(1);
   assert.throws(() => prepareWindow(sparse), /page tables/);
+});
+
+test('cross-page dispatch rings agree across layouts and execution tiers', () => {
+  for (const mode of ['reference', 'decoded', 'jit']) {
+    const engine = createReplay(module, mode);
+    try {
+      for (const pages of [16, 256, 16]) {
+        const plan = prepareWindow(dispatchRing(pages));
+        assert.equal(plan.frames.length, pages);
+        assert.equal(engine.step(plan).instructions, 163200);
+      }
+    } finally { engine.close(); }
+  }
+  for (const args of [[15, 1], [16, 0], [256, 307], [256, 1.5]]) {
+    assert.throws(() => dispatchRing(...args), /ring dimensions/);
+  }
+});
+
+test('each ring visits all 256 blocks with the same length distribution', () => {
+  for (const pages of [16, 256]) {
+    const w = dispatchRing(pages, 1);
+    const seen = new Set(), bands = Array(7).fill(0);
+    let pc = 4096;
+    for (let i = 0; i < 256; ++i) {
+      assert(!seen.has(pc));
+      seen.add(pc);
+      const vpn = Math.floor(pc / 4096);
+      const data = new DataView(w.pages[w.map.get(vpn)[0]].start.buffer);
+      let n = 1;
+      while (data.getUint32(pc % 4096, true) === 0x91000400) {
+        ++n;
+        pc += 4;
+        assert(n <= 64 && Math.floor(pc / 4096) === vpn);
+      }
+      const branch = data.getUint32(pc % 4096, true);
+      assert.equal(branch >>> 26, 5);
+      pc += (branch << 6) >> 4;
+      assert.notEqual(Math.floor(pc / 4096), vpn);
+      bands[Math.floor(Math.log2(n))] += n;
+    }
+    assert.equal(pc, 4096);
+    assert.deepEqual(bands, [13, 95, 391, 744, 934, 703, 384]);
+  }
 });
