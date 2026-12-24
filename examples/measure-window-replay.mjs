@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from '../test/window-replay.mjs';
-import {alias, dispatchRing, fault, spanLoop, syscall} from '../test/replay-fixtures.mjs';
+import {alias, dispatchRing, fault, mixedRing, spanLoop, syscall} from '../test/replay-fixtures.mjs';
 
 const local = new URL('../zig-out/unoarm.wasm', import.meta.url);
 const load = async path => WebAssembly.compile(await readFile(path));
@@ -61,6 +61,7 @@ function benchmark(cases, repeats, label = {}) {
 
 if (dispatch) {
   for (const pages of [16, 256]) benchmark([dispatchRing(pages)], [4, 48], {pages});
+  benchmark([mixedRing()], [4, 48], {pages: 256, mixed: true});
 } else {
   const cases = [alias(), fault(), syscall()];
   for (let i = 0; i < 32; ++i) cases.push(spanLoop(3 + 29 * i, 2 + i * 2, 1024));

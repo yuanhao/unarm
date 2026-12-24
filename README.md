@@ -224,3 +224,9 @@ This is a deterministic stress test for block lookup, mapping changes and
 dispatch. Instruction lengths approximate an aggregate warmup histogram.
 All code is synthetic. The test omits the data traffic, conditional exits,
 operating system and scheduling seen in an application.
+
+The dispatch benchmark also runs a mixed 256-page workload with integer
+operations, loads, stores and taken conditional branches. Each conditional
+branch skips a system call. The reference checks include the expected data
+page, final registers and exact instruction count. The reported page count
+covers code pages only. The mixed test uses one additional data page.

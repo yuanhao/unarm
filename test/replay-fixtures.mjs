@@ -75,6 +75,19 @@ export function spanLoop(vpn, length, iterations) {
 export function dispatchRing(pageCount = 16, turns = 50) {
   if (![16, 256].includes(pageCount) || !Number.isInteger(turns) ||
       turns < 1 || turns * 3264 > 1_000_000) throw new RangeError('ring dimensions');
+  return ring(pageCount, turns, false);
+}
+
+// Replace the add chains with loads, increments, XORs and stores. A taken
+// CBZ has an SVC in its untaken path to exercise exact side-exit refunds.
+export function mixedRing(turns = 50) {
+  if (!Number.isInteger(turns) || turns < 1 || turns * 3264 > 1_000_000) {
+    throw new RangeError('ring dimensions');
+  }
+  return ring(256, turns, true);
+}
+
+function ring(pageCount, turns, mixed) {
   const lengths = [];
   for (const [blocks, words] of [[13, 13], [35, 95], [73, 391], [67, 744], [43, 934], [19, 703], [6, 384]]) {
     for (let i = 0; i < blocks; ++i) {
@@ -99,14 +112,39 @@ export function dispatchRing(pageCount = 16, turns = 50) {
     if (offsets[frame] > 1024) throw new RangeError('ring crosses page');
     return {frame, word, length, pc: (frame + 1) * 1024 + word};
   });
+  // ldr x2,[x1], add x0,x0,#1, eor x3,x3,x2, str x2,[x1]
+  const ops = mixed ? [0xf9400022, 0x91000400, 0xca020063, 0xf9000022] : [0x91000400];
+  let increments = 0, flips = 0;
   for (const [i, block] of path.entries()) {
     const {frame, word, length, pc} = block;
     const page = new DataView(w.pages[frame].start.buffer);
-    for (let j = 0; j < length - 1; ++j) page.setUint32((word + j) * 4, 0x91000400, true);
+    for (let j = 0; j < length - 1; ++j) {
+      page.setUint32((word + j) * 4, ops[j % ops.length], true);
+    }
+    const body = length - 1;
+    increments += mixed ? Math.floor((body + 2) / 4) : body;
+    flips += Math.floor((body + 1) / 4);
     const target = path[(i + 1) % path.length].pc;
     const displacement = target - (pc + length - 1);
-    page.setUint32((word + length - 1) * 4, 0x14000000 | (displacement & 0x03ffffff), true);
+    const end = (word + length - 1) * 4;
+    if (mixed && i % 5 < 2 && displacement >= -262144 && displacement < 262144) {
+      page.setUint32(end, 0xb4000004 | ((displacement & 0x7ffff) << 5), true);
+      page.setUint32(end + 4, 0xd4000001, true);
+    } else {
+      page.setUint32(end, 0x14000000 | (displacement & 0x03ffffff), true);
+    }
   }
-  new DataView(w.after.buffer).setBigUint64(0, 3008n * BigInt(turns), true);
+  const after = new DataView(w.after.buffer);
+  after.setBigUint64(0, BigInt(increments * turns), true);
+  if (mixed) {
+    const start = new Uint8Array(4096);
+    new DataView(start.buffer).setBigUint64(0, 71n, true);
+    w.map.set(1024, [w.pages.length, 0xd7]);
+    w.pages.push({start});
+    new DataView(w.regs.buffer).setBigUint64(8, 4194304n, true);
+    after.setBigUint64(8, 4194304n, true);
+    after.setBigUint64(16, 71n, true);
+    after.setBigUint64(24, (flips * turns) % 2 ? 71n : 0n, true);
+  }
   return w;
 }
