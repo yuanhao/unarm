@@ -182,3 +182,74 @@ The helper compares both C headers before building. It writes the two libraries 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.
+
+### Replay identical ARM64 work
+
+After `npm run build`, use `npm run bench:replay` for a same-build control.
+Supply `npm run bench:replay -- /path/to/control/unoarm.wasm` to compare a
+second trusted ABI 7 SDK build with the local engine. The control appears
+first in each output array. A negative paired percentage means the local
+engine completed the same work in less time.
+
+The synthetic workload visits 32 different loop lengths and exercises a
+page alias, a fault and a system call. Each window starts at exception
+return with a fresh mapping and a cleared reservation. Within a pass and
+across repeated passes, each CPU retains its own decoded blocks and JIT
+state. Each round creates fresh CPUs and alternates their timing order.
+One preliminary round warms the host and is excluded.
+
+Both reference interpreters check the fixtures. Every timed call must match
+all 800 register bytes, the 24-byte event, the remaining budget, the
+instruction counter and every byte of the mapped frames. Timings cover
+`kw_run`, including compilation. Setup and checking happen outside that
+interval. The standalone SDK and the browser kernel use different Wasm
+memory layouts. Use an application benchmark to confirm a speedup.
+
+The helper in `test/window-replay.mjs` accepts trusted in-memory fixtures
+only. It never needs a browser profile or guest snapshot. Keep the fixture
+bytes unchanged until the last replay. Call `close()` in a `finally` block
+to clear the CPU, registers and guest RAM in the SDK scratch area.
+
+Run `npm run bench:dispatch` to exercise shorter blocks. It also accepts
+a separate control SDK after `--`. Both benchmarks accept a second SDK
+path to use as the candidate in place of the local SDK. Only use trusted
+builds. The first two cases run a ring of 256 ARM64 blocks 50 times, retiring 163,200 instructions across 12,800 unconditional
+branches. The block lengths average 12.75 instructions, and 188 of the 256
+blocks have fewer than 16 instructions. The two layouts put identical
+amounts of work on 16 and 256 pages. Every branch crosses a page boundary
+so the decoder cannot fold the entire ring into a single trace.
+
+This is a deterministic stress test for block lookup, mapping changes and
+dispatch. Instruction lengths approximate an aggregate warmup histogram.
+All code is synthetic. The test omits the data traffic, conditional exits,
+operating system and scheduling seen in an application.
+
+The fixed-length cases use the same 256 entry addresses on 16 pages.
+Each pass retires 131,072 instructions. The blocks contain 1, 2, 4, 8, 16
+or 32 instructions, including the final branch. The output gives the
+length and number of blocks executed per pass. Shorter blocks replace
+adds with branches. Comparing the same case across builds highlights
+changes in the cost of crossing a block boundary.
+
+The dispatch benchmark also runs a mixed 256-page workload with integer
+operations, loads, stores and taken conditional branches. Each conditional
+branch skips a system call. The reference checks include the expected data
+page, final registers and exact instruction count. The reported page count
+covers code pages only. The mixed test uses one additional data page.
+
+### Measure compiled ARM64 transfers
+
+After building the SDK, run `npm run bench:transfers` as a same-build control.
+Use `npm run bench:transfers -- /path/to/control.wasm /path/to/candidate.wasm`
+to compare two SDKs on a Wasm host with tail calls. Set `ROUNDS` to an even
+number from 2 through 100. The default is eight measured pairs per layout.
+
+Each fixture puts one block on each of 8 to 24 pages. It varies direct and
+register branches, block length and the final instruction budget. Both
+reference engines check the hand-computed result. Each timed engine starts
+fresh, warms for ten passes, then measures twelve passes with the same
+compilation history. Every pass checks the architectural state, memory,
+event and remaining budget. The output records warmup installs, additional
+compiles during timing and paired time changes. Negative values mean less
+time. A region can contain several blocks, so a guest branch need not cross
+a Wasm module boundary.
