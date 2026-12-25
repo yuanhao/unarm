@@ -2835,3 +2835,51 @@ test "a64 tier: decoded logical and arithmetic inputs keep width and sign throug
         }
     }
 }
+
+test "a64 tier: decoded equality exits retain the visible flags at each possible budget" {
+    if (!options.pairs or options.a64_ref) return error.SkipZigTest;
+    const plan = @import("plan.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    const pc = 0x10000;
+    const code = [_]u32{
+        0x7100_041f, A.bcond(0, 8), // cmp w0, #1
+        0x6b01_001f, A.bcond(0, 6), // cmp w0, w1
+        0xeb02_001f, A.bcond(0, 4), // cmp x0, x2
+        0xf100_0c3f,     A.bcond(1, 2), // cmp x1, #3
+        A.addi(5, 5, 1),
+        0xd53b_4206, // mrs x6, nzcv
+        A.svc,
+    };
+    for ([_]*Machine{ &m, &ref }) |cur| cur.code(pc, &code);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    const slots = m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)..][0..b.n];
+    try t.expectEqual(@as(u8, plan.eq_i), @intFromEnum(slots[0].h));
+    // A shortened plan cannot use the original proof of overwrite.
+    var first = [2]ops.Op{ slots[0], slots[1] };
+    plan.expand(&first);
+    plan.restore(&first);
+    try t.expectEqual(@as(u8, plan.cmp_i), @intFromEnum(first[0].h));
+    for ([_]u64{ 0, 1, 2, 3, 7, 0x1000_0001, 0x1_0000_0001, 0x1_0000_0002, std.math.maxInt(u64) }) |val| {
+        for ([_]u64{ 2, 3, 0x1_0000_0002 }) |rhs| {
+            for (0..code.len + 2) |budget| {
+                for ([_]*Machine{ &m, &ref }) |cur| {
+                    cur.regs = .{};
+                    cur.regs.pc = pc;
+                    cur.regs.x[0] = val;
+                    cur.regs.x[1] = rhs;
+                    cur.regs.x[2] = 7;
+                    cur.regs.nzcv = 0xb000_0000;
+                    cur.cpu.icount = 19;
+                }
+                try t.expectEqual(ref.runRef(budget), m.run(budget));
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+            }
+        }
+    }
+}

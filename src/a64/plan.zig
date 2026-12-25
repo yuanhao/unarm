@@ -180,6 +180,8 @@ pub const loads = [_]H{ .ldr64_i, .ldr32_i, .ldr8_i };
 pub const forwarded = kinds + pairs.len;
 pub const cmp_i = forwarded + 2 * loads.len;
 pub const cmp_r = cmp_i + 1;
+pub const eq_i = cmp_r + 1;
+pub const eq_r = eq_i + 1;
 /// Only newly decoded, nonempty blocks. A pair still occupies both
 /// original slots. At a stop, the cursor points at the exact faulting
 /// instruction, including when the preceding slot also starts a pair.
@@ -203,6 +205,15 @@ inline fn build(items: []ops.Op, comptime restoring: bool) void {
         if (t == kinds and first.a == ops.zr and first.e == 1) t = cmp_i;
         if (t == kinds + 1 and first.a == ops.zr and first.g & 1 != 0) t = cmp_r;
         if (t >= cmp_i and i >= 2) {
+            // A failed B.EQ falls directly into another CMP. Both kinds
+            // of CMP overwrite all flags without reading them or faulting.
+            // Mark the earlier pair only while both pairs are in this plan.
+            if (i >= 3) {
+                const earlier = &items[i - 3];
+                const producer = @intFromEnum(earlier.h);
+                if (producer >= cmp_i and producer <= cmp_r and @as(u16, @truncate(items[i - 2].aux())) == ops.condMask(0) and first.b == earlier.b)
+                    earlier.h = @enumFromInt(eq_i + (producer - cmp_i));
+            }
             const load = &items[i - 2];
             if (load.a == first.b and load.a != ops.zr) {
                 const producer = original[@intFromEnum(load.h)];
@@ -220,7 +231,7 @@ inline fn build(items: []ops.Op, comptime restoring: bool) void {
     }
 }
 const original = blk: {
-    var base: [cmp_r + 1]u8 = undefined;
+    var base: [eq_r + 1]u8 = undefined;
     for (0..kinds) |i| base[i] = i;
     for (pairs, 0..) |pair, k| base[kinds + k] = @intFromEnum(pair[0]);
     for (loads, 0..) |h, k| {
@@ -229,6 +240,8 @@ const original = blk: {
     }
     base[cmp_i] = @intFromEnum(H.adds_i);
     base[cmp_r] = @intFromEnum(H.adds_rr);
+    base[eq_i] = @intFromEnum(H.adds_i);
+    base[eq_r] = @intFromEnum(H.adds_rr);
     break :blk base;
 };
 /// Expansion is idempotent. Only handler bytes are restored. The raw

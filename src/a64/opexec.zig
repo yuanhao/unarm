@@ -946,6 +946,31 @@ fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, le
         var destination: u64 = 0;
         const target = if (c.smp) &destination else &x[ops.zr];
         const r: Next = switch (@as(u8, @truncate(w))) {
+            inline P.eq_i, P.eq_r => |id| blk: {
+                const immediate = id == P.eq_i;
+                if (!@import("kwemu_options").pairs) unreachable;
+                const lhs = slot(x, w, 2).*;
+                while (true) {
+                    countOp(cpu, if (immediate) .adds_i else .adds_rr);
+                    countOp(cpu, .bcond_x);
+                    groupStat(cpu, 1);
+                    groupStat(cpu, 2);
+                    groupStat(cpu, 4);
+                    const width = if (immediate) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
+                    const right = if (immediate) ~o[0].imm else slot(x, w, 3).* << width;
+                    o += 1;
+                    if ((lhs << width) == right) {
+                        // Equal subtraction always leaves Z and C set.
+                        nzcvPtr(x).* = 0x6000_0000;
+                        target.* = o[0].imm;
+                        break :blk .side;
+                    }
+                    // No interruption point before the next flag write.
+                    if (@intFromEnum(o[1].h) != id) break :blk .cont;
+                    o += 1;
+                    w = word(o);
+                }
+            },
             inline P.cmp_i, P.cmp_r => |id| blk: {
                 if (!@import("kwemu_options").pairs) unreachable;
                 countOp(cpu, if (id == P.cmp_i) .adds_i else .adds_rr);
