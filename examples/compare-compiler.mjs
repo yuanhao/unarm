@@ -4,9 +4,11 @@ import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {createEngine} from '../lib/index.mjs';
 
-if (!process.argv[2]) throw Error('Pass the baseline unoarm.wasm built with -Dunoarm-optimize=false');
+const fixture = process.argv[3] ?? 'integer';
+if (!process.argv[2] || !['integer', 'predicates'].includes(fixture))
+  throw Error('Usage: node examples/compare-compiler.mjs control.wasm [integer|predicates]');
 const built = file => readFile(new URL('../zig-out/' + file, import.meta.url));
-const elf = await built('integer.elf');
+const elf = await built(fixture + '.elf');
 const results = {};
 let expected;
 for (const [name, wasm] of [['baseline', await readFile(process.argv[2])], ['optimized', await built('unoarm.wasm')]]) {

@@ -8,7 +8,7 @@
     ".": { "types": "./lib/index.d.mts", "import": "./lib/index.mjs" },
     "./engine.wasm": "./zig-out/unoarm.wasm"
   },
-  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
+  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "zig-out/predicates.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",
@@ -17,6 +17,8 @@
     "bench:transfers": "node examples/measure-transfers.mjs",
     "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
     "bench:replay": "node examples/measure-window-replay.mjs",
+    "test:compiler-fuzz": "node test/compiler-fuzz.mjs",
+    "test:linux": "node --experimental-wasm-jspi scripts/linux-regression.mjs",
     "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
     "bench:decoded": "node examples/measure-decoded.mjs",

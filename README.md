@@ -2,7 +2,7 @@
 
 Run a static ARM64 program inside a browser worker or Node.js. Pause after a chosen number of instructions, read the registers, and resume the same guest. You can also link the CPU into a kernel using the C interface.
 
-UnoARM builds on [kwemu from unkernel](https://github.com/pithings/unkernel). This independent distribution adds a standalone JavaScript API, TypeScript definitions, an interactive example and an experimental compiler for frequently observed execution paths. See [NOTICE.md](NOTICE.md) for attribution and origins.
+UnoARM builds on [kwemu from unkernel](https://github.com/pithings/unkernel). This independent distribution adds a standalone JavaScript API, TypeScript definitions, an interactive example and an [optimizing ARM64-to-Wasm compiler](#aarch64-optimizing-compiler). See [NOTICE.md](NOTICE.md) for attribution and origins.
 
 ## Run the first program
 
@@ -95,9 +95,42 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The JIT uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.
+UnoARM compiles frequently executed ARM64 paths to WebAssembly. Its [compiler](src/a64/compiler/pipeline.zig) tracks both register values and condition flags. A comparison can determine which input a conditional select uses and which edge a branch takes. The interpreter and CPU ABI remain independent of these decisions.
 
-The compiler groups two to twelve consecutive non-faulting integer instructions. It tracks the defining instruction for each input register, folds constants including MOVZ/MOVK sequences, reuses available expressions, removes dead writes and forwards adjacent results on the Wasm operand stack. A memory operation, control transfer, flag update, system register transfer or unsupported instruction ends the window. All registers are live at the boundary. The original guest operation indices, PCs and instruction charges stay intact.
+### Inspect a compilation
+
+Run this example with Zig 0.16.0. It uses the same decoder, intermediate representation (IR) and optimization passes as the JIT. It does not execute the words or require a guest image.
+
+```sh
+zig build inspect-ir -- 12800000 3100041f 9a820023 54000042
+```
+
+```text
+window +0000  4 guest instructions
++0000 12800000  movi -> x0 = literal 0xffffffff
++0004 3100041f  adds_i -> NZCV = 0110
++0008 9a820023  csel -> x3 = copy x1
++000c 54000042  bcond -> taken
+```
+
+The example writes −1 to W0 and compares by adding 1. The 32-bit sum wraps to zero and sets carry. The select picks X1 and the branch tests carry. Change the second word to `b100041f` to compare at 64 bits. The same register holds zero-extended 0xffffffff, so the sum now fits. The select picks X2 and the branch falls through.
+
+The inspector treats its arguments as a linear sequence at PC zero. Each word must contain eight hex digits. It shows local decisions before Wasm instruction selection. Actual region boundaries depend on the execution path.
+
+### How the pipeline works
+
+| Stage | Responsibility |
+| --- | --- |
+| [Lift](src/a64/compiler/lift.zig) | Normalize W/X operations, SP, XZR, immediates, bitfield shifts and conditional exits from decoded ARM64 instructions. |
+| [Represent](src/a64/compiler/ir.zig) | Preserve one slot per instruction. Represent register results, the four NZCV flags and the optional final branch separately. |
+| [Optimize](src/a64/compiler/optimize.zig) | Track definitions, fold constants, reuse expressions, evaluate predicates and remove dead writes. |
+| [Emit](src/a64/compiler/wasm.zig) | Select Wasm operations, forward consecutive values on the operand stack and route exits through checked runtime transfers. |
+
+A window holds up to twelve integer operations and one conditional exit. Supported operations include moves, immediate and unshifted arithmetic and logic, multiply, signed and unsigned bitfields, common flag producers and the CSEL family. Branches include B.cond, CBZ/CBNZ and TBZ/TBNZ. The compiler only optimizes windows with at least two instructions. An isolated operation uses the usual per-instruction emitter.
+
+Memory operations, system registers, vector instructions, helpers and other unsupported operations end a window. Every register and the flags remain observable on exit. The backend uses the existing lazy flag emitter for unknown arithmetic results. Even a proven branch must preserve interrupt polls, instruction charges, code validity and precise side exits. No guest values flow across an independently enterable region member. The original decoded operations stay immutable.
+
+The compiler shares kwemu's decoder, register layout, region builder and Wasm runtime. The reference interpreter continues to provide an independent oracle. The SDK and kernel builds use the new pipeline by default on this branch. `-Dunoarm-optimize=false` selects the original per-instruction emitter for comparison. The release control is documented in [CONTRIBUTING.md](CONTRIBUTING.md#release-checks).
 
 In a learned region with several indirect branch sites, a shared sequence of full-width PC comparisons can replace separate target lists. Each matching address branches to the ordinary checked entry. A miss returns to the host dispatcher. Hints predict a target but cannot authorize a transfer. Regions in the v2 format and the nested path layout keep their existing dispatch strategy.
 
@@ -110,12 +143,14 @@ npm run test:compiler
 npm run test:compiler -- -Dunoarm-compact=true
 sh scripts/engine.sh sdk -Dunoarm-optimize=false --prefix zig-out/control
 node examples/compare-compiler.mjs zig-out/control/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/control/unoarm.wasm predicates
+npm run test:compiler-fuzz
 sh scripts/engine.sh
 ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
 CHAIN=1 ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
 ```
 
-The [integer fixture](examples/integer.S) deliberately repeats calculations. Its size comparison checks that the optimizer changes the generated module and preserves final state. Measure application speed separately. The CPU test suite compares generated code with the reference interpreter at instruction budgets and fault boundaries, checks changing branch targets, and runs seeded mixed-width programs.
+The [integer fixture](examples/integer.S) deliberately repeats calculations. The [predicate fixture](examples/predicates.S) includes a constant conditional exit and a runtime loop branch. Both size comparisons check that the optimizer changes generated code and preserves final state. Measure application speed separately. The CPU test suite compares generated code with the reference interpreter at instruction budgets and fault boundaries, checks changing branch targets, and runs seeded mixed-width programs.
 
 The optional `-Dunoarm-compact=true` selector combines consecutive immediate operations on the same destination when the width permits it. It also keeps wide constants in locals when cheaper, uses short Wasm encodings and replaces adjacent local.set / local.get pairs with local.tee. This experiment requires the optimizer. Leave it off to reproduce the regular optimizing build.
 

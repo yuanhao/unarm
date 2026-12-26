@@ -29,3 +29,29 @@ When the Linux integration environment is available, relink **only** the CPU arc
 - **Desktop** uses six guest CPUs and unchanged Chromium at 1058 × 629. With a disposable signed-out profile, reject optional cookies and visit the [uploads feed](https://www.youtube.com/@YouTube/videos). Measure from navigation to HTTP 200, at least 30 cards and three confirmed thumbnails. Record setup time, reloads and DNS warnings separately. Discard failed loads from timings and report the failures.
 
 The live site and Linux image are external integration checks. Keep the build, replay and CPU tests runnable without either. Do not tune compilation based on site or process identity.
+
+## Compiler changes
+
+Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
+
+After `npm run build`, run both seeded suites. Each generates 8,000 programs by default, compiles on first entry and compares the full register file, remaining budget, retired count and event with the reference interpreter. The second suite also includes unallocated instruction encodings.
+
+```sh
+npm run test:compiler-fuzz
+npm run test:compiler-fuzz -- --traps
+```
+
+Use the reported `caseSeed` with `SEED=<caseSeed> PROGRAMS=1` for one failing case. To reproduce prior code replacements, use the original `seed` and reported `programs` count. Keep the same trap setting.
+
+## Linux application runner
+
+Run the application suite in a disposable four-CPU guest with a trusted unkernel Node host, compatible SMP kernel pack and matching distro image. It uses Bash, coreutils, awk, grep, Vim, SQLite, gzip, Git, Python 3 and ImageMagick. The image checksum is tied to the reference distro. A mismatch fails the run. A successful invocation prints JSON after verifying all seven outputs and the final compiler counters.
+
+```sh
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs candidate.pack
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs candidate.pack --reverse
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack --reverse
+```
+
+The runner only needs the guest for local computation. Run the separate live desktop check under the conditions in [Release checks](#release-checks).

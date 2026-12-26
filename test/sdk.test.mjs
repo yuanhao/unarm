@@ -94,3 +94,18 @@ test('integer chains preserve full state across JIT, decoded and reference execu
     assert.deepEqual(result, expected);
   }
 });
+
+test('folded predicates keep branch charges and the runtime loop exit', async () => {
+  const elf = await read('predicates.elf');
+  let expected;
+  for (const mode of ['reference', 'decoded', 'jit']) {
+    const {jit, ...result} = engine.run(elf, {mode});
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.x[19], 3n * 65536n * 65537n / 2n);
+    assert.equal(result.instructions, 2n + 9n * 65536n + 3n);
+    assert.equal(jit.failures, 0);
+    assert.equal(jit.compiled > 0, mode === 'jit');
+    expected ??= result;
+    assert.deepEqual(result, expected);
+  }
+});

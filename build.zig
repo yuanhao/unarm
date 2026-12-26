@@ -184,6 +184,19 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(a64_classify);
 
+    const inspect = b.addExecutable(.{
+        .name = "unoarm-inspect-ir",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/inspect_ir.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{ .{ .name = "kw_h", .module = kw_h_native }, .{ .name = "kwemu_options", .module = kw_opts_mod } },
+        }),
+    });
+    const show = b.addRunArtifact(inspect);
+    if (b.args) |args| show.addArgs(args);
+    b.step("inspect-ir", "Explain optimizations for a sequence of AArch64 words").dependOn(&show.step);
+
     // Build separately. The offline probe never enters a kernel bundle.
     // Match the SMP kernel's epoch polls, even when building the default
     // uniprocessor library in the same invocation.
