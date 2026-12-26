@@ -1554,6 +1554,13 @@ test "a64 tier: a costly side exit bounds a later decode without changing either
     m.regs.pc = pc;
     try expectEv(&m, mach.EV_SYSCALL, m.run(100));
     try t.expectEqual(@as(u64, 38), m.regs.x[0]);
+    // No repeated early exit. A fresh copy may grow to full length.
+    m.cpu.resetCache();
+    try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, pc)).ninsn);
+    // Seed another hint before checking the colliding address.
+    m.regs.pc = pc;
+    m.regs.x[1] = 0;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
     // Same hint, unrelated code. An ordinary instruction must still run.
     const other = pc + 0x100000;
     code[2] = A.addi(0, 0, 1);

@@ -122,7 +122,16 @@ pub const Blocks = struct {
         var mask: u64 = 0;
         var span: usize = max_block;
         var followed: ?ops.H = null;
-        const stop: usize = if (kwemu.learn_exit) cpu.priv.stop_hint[hintIndex(pc)] ^ 63 else 63;
+        // A shared hint may come from an alias. Consume it once on a
+        // fresh decode, even when the nursery remembered a more precise
+        // layout. Otherwise it can keep a short copy from growing again
+        // or prevent a stable forward exit from following its target.
+        const stop: usize = if (kwemu.learn_exit) stop: {
+            const shared = &cpu.priv.stop_hint[hintIndex(pc)];
+            const saved = shared.*;
+            if (saved != 0) shared.* = 0;
+            break :stop if (hint == 0) saved ^ 63 else 63;
+        } else 63;
         while (n < max_block) {
             const inst = Cpu.hostRead(u32, page + (cur & page_mask));
             var d = ops.decode(inst, cur);

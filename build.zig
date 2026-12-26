@@ -253,7 +253,7 @@ pub fn build(b: *std.Build) void {
         .name = "unoarm-compiler-tests",
         .root_module = unit_a64_wasm.root_module,
         .test_runner = .{ .path = b.path("src/test_runner_wasm.zig"), .mode = .simple },
-        .filters = &.{ "a64 jit optimizing compiler", "a64 jit path:", "a64 tier: decoded" },
+        .filters = &.{ "a64 jit optimizing compiler", "a64 jit path:", "a64 tier: decoded", "a64 tier: a costly side exit" },
     });
     compiler_tests.entry = .disabled;
     compiler_tests.rdynamic = true;
