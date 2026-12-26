@@ -60,6 +60,94 @@ This guest deliberately exits with status 42. The command-line runner propagates
 
 **Scope and limits.** This is an experimental ARMv8-A userspace CPU with a small syscall implementation for static programs. It has no dynamic linker, complete Linux environment, real filesystem, network or multi-process browser. The embedded host uses a 48 MiB input area and reserves 512 MiB of guest physical memory per instance. Use small trusted programs. Instruction and output limits do not bound host memory, time spent in a syscall or total wall time. Use a disposable worker or process with an independent timeout. Keep untrusted binaries out of this development runner.
 
+## Decoded instruction groups
+
+The experimental interpreter on this branch recognizes common pairs of adjacent ARM64 operations when it first decodes a block. For example, two loads can share one dispatch. A flag-setting second instruction can also include a following conditional exit. No Wasm module is generated for a group. This works in decoded mode and while JIT mode waits for a block to get hot.
+
+The [dispatch table](src/a64/plan.zig) uses operation kinds only. Each instruction retains its 16-byte slot, operands and original position. A fault or a code write stops execution at its own instruction. The JIT restores ordinary handler bytes before compiling. This keeps the block validation rules, compilation threshold and CPU ABI unchanged.
+
+Build a control with the same compiler and use the paired benchmark to isolate decoded execution.
+
+```sh
+npm run build
+sh scripts/engine.sh
+sh scripts/engine.sh sdk -Dunoarm-pairs=false --prefix zig-out/decoded-control
+ROUNDS=8 STEPS=50000000 npm run bench:decoded -- zig-out/decoded-control/unoarm.wasm
+```
+
+The benchmark alternates run order on five guest programs after a warm-up. It checks registers, status, instruction counts and output at the same budget with the JIT off. A negative elapsed change means the grouped interpreter took less time. Use the full guest to measure application startup separately.
+
+With `-Dkwemu-stats=true`, the harness prints logical operation counts and a separate `[unoarm-dispatch]` line. The extra counters occupy `op_hist[144..149]` in the Zig half-open range convention. They count dispatches, groups entered, second and third operations reached, and additions or subtractions with flags followed by a conditional side exit in a group. A group can stop after its first operation. The existing `-Dkwemu-fuse` shortcut runs only with statistics disabled. Use uninstrumented builds for timing.
+
+### Forwarding a load into a comparison
+
+The [dispatch planner](src/a64/plan.zig) recognizes an immediate-offset byte, word or doubleword load followed by a comparison of the loaded register and a conditional side exit. The interpreter writes the architectural register and passes the same value to the comparison. If the load faults, the comparison never runs. If the comparison reads that register twice, both operands see the value just loaded.
+
+The instructions keep their own slots. A hand-back can still enter at the comparison, and the compiler expands the dispatch tags to the original operations. The focused tests cover signed and unsigned loads, a faulting address, register aliases, instruction limits, unrelated comparison inputs and lossless expansion.
+
+### Reusing the decoded instruction buffer
+
+The decoded tier fills a fixed buffer called the nursery. With predecode enabled, the first pass records the owner and length of each allocation. When it reaches the end, the decoder starts over and retires only the old allocations that might be overwritten by its next block. Later blocks stay usable until the cursor approaches them. An entry that has moved to the compiled ring or been replaced by another block keeps its current allocation.
+
+The second pass ends with a complete nursery reset. This bounds the lifetime of code marks and keeps the existing full validation of saved instruction words. A full reset also handles overflow of the 32,768-record log. The 131,088 bytes for the log and cursors come from 8,193 nursery slots. The CPU still occupies 9 MiB. Start a fresh guest after changing builds because the internal buffer layout changed.
+
+Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact stopping positions and promotion to compiled code. The optional predecode setting controls this experiment. Without it, the decoder retains the full reset on every wrap.
+
+## AArch64 optimizing compiler
+
+The JIT on this development branch uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.
+
+The compiler groups two to twelve consecutive non-faulting integer instructions. It tracks the defining instruction for each input register, folds constants including MOVZ/MOVK sequences, reuses available expressions, removes dead writes and forwards adjacent results on the Wasm operand stack. A memory operation, control transfer, flag update, system register transfer or unsupported instruction ends the window. All registers are live at the boundary. The original guest operation indices, PCs and instruction charges stay intact.
+
+In a learned region with several indirect branch sites, a shared sequence of full-width PC comparisons can replace separate target lists. Each matching address branches to the ordinary checked entry. A miss returns to the host dispatcher. Hints predict a target but cannot authorize a transfer. Regions in the v2 format and the nested path layout keep their existing dispatch strategy.
+
+Build an otherwise identical baseline to check code size and run alternating measurements.
+
+```sh
+npm run build
+npm test
+npm run test:compiler
+npm run test:compiler -- -Dunoarm-compact=true
+sh scripts/engine.sh sdk -Dunoarm-optimize=false --prefix zig-out/control
+node examples/compare-compiler.mjs zig-out/control/unoarm.wasm
+sh scripts/engine.sh
+ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
+CHAIN=1 ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
+```
+
+The [integer fixture](examples/integer.S) deliberately repeats calculations. Its size comparison checks that the optimizer changes the generated module and preserves final state. Measure application speed separately. The CPU test suite compares generated code with the reference interpreter at instruction budgets and fault boundaries, checks changing branch targets, and runs seeded mixed-width programs.
+
+The optional `-Dunoarm-compact=true` selector combines consecutive immediate operations on the same destination when the width permits it. It also keeps wide constants in locals when cheaper, uses short Wasm encodings and replaces adjacent local.set / local.get pairs with local.tee. This experiment requires the optimizer. Leave it off to reproduce the regular optimizing build.
+
+### Replay compiler inputs
+
+Run `npm run bench:compiler` for the integer fixture or `npm run bench:compiler -- /path/to/arm64.elf` for up to 256 aligned locations in executable segments. Add a second argument pointing to a JSON array of numeric, four-byte-aligned ELF file offsets to sample specific sites. With that list, the probe excludes sites outside whole 4 KiB executable pages. With the fixture it zero-pads partial pages. Use trusted ELF inputs and locally built translators.
+
+The probe compares the original instruction guards, validates generated Wasm and reports byte counts and median time over ten alternating trials after two warm-ups. Each trial copies and translates the sampled pages twenty times. The probe never executes the sampled guest code. The timings include buffer copies and exclude Wasm validation, engine compilation and guest execution.
+
+## Cross-CPU instruction cache
+
+An ARM64 CPU can modify instructions that another CPU has already decoded or compiled. After an IC IVAU instruction the CPU publishes the physical page number with a sequence number. Each CPU still polls the same shared counter at block boundaries and on entry. If every change since its last poll is available, the CPU retires the executable mappings of the affected physical pages, including aliases. It clears cached JIT transfers when a generation is retired. Unrelated translated code can remain valid. The local code-write and raw instruction checks still apply.
+
+The shared log holds 64 atomic words (512 bytes) outside the CPU structure. A 40-bit ticket and a 24-bit physical page number fit in the same word. A stale record cannot be accepted for a different ticket. If a reader overtakes publication, misses a record, sees more than 64 changes, or encounters an unmapped address or a physical page outside the first 64 GiB, it invalidates every executable generation as before. After the ticket range runs out, full invalidation continues. The code checks every mapping again before reusing a stale block. CPU ABI 7 and the JIT module format stay unchanged.
+
+Run `npm run test:compiler` for the targeted alias, missed-history and unmapped-address tests. Run `npm run test:cpu` for the full suite including a second native thread modifying instructions while the first CPU is running. Use an SMP build to measure this in an application. A single-CPU microbenchmark has no remote changes to process.
+
+### Instruction translations and process switches
+
+The CPU caches executable mappings in a two-way instruction TLB. Each set has two possible page translations. The previous 256 sets could hold 512 pages. This branch uses 1,024 sets for 2,048 pages. Both the interpreter and generated Wasm check the current mapping generation before entering a cached block. The permission checks stay the same.
+
+Each fill marks one bit for the set. A full flush walks that bitmap, clears both ways in every marked set, then resets its bits. A range flush can leave extra bits, which only cause redundant clears. Initialization sets every bit before the first full flush, since all-zero memory would otherwise look like a mapping for virtual page zero. The 48 KiB of extra translations and 128-byte bitmap use 3,080 slots from the decoded instruction arena. The public CPU size stays at 9 MiB. Use a fresh guest or snapshots made with the same build because the internal offsets of cached blocks have changed.
+
+To isolate mapping conflicts, save the previous SDK Wasm from the control checkout, then run these commands on this branch.
+
+```sh
+npm run build
+ROUNDS=10 npm run bench:translations -- /path/to/control/unoarm.wasm
+```
+
+The [three-page loop](examples/translations.S) executes the same eight instructions per lap except on the last lap. Spacing the pages by 64 KiB gives each a different set. Spacing them by 1 MiB maps all three pages to one two-way set in the previous engine. Each layout runs in decoded mode and JIT mode. The test checks the final sum, exact retired instruction count, all exposed registers, status and output, then reports paired elapsed changes after a warm-up. Negative values mean less elapsed time. The conflict layout deliberately isolates one cost. Measure application startup separately.
+
 ## CPU integration and verification
 
 ```sh
@@ -94,3 +182,92 @@ The helper compares both C headers before building. It writes the two libraries 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.
+
+### Replay identical ARM64 work
+
+After `npm run build`, use `npm run bench:replay` for a same-build control.
+Supply `npm run bench:replay -- /path/to/control/unoarm.wasm` to compare a
+second trusted ABI 7 SDK build with the local engine. The control appears
+first in each output array. A negative paired percentage means the local
+engine completed the same work in less time.
+
+The synthetic workload visits 32 different loop lengths and exercises a
+page alias, a fault and a system call. Each window starts at exception
+return with a fresh mapping and a cleared reservation. Within a pass and
+across repeated passes, each CPU retains its own decoded blocks and JIT
+state. Each round creates fresh CPUs and alternates their timing order.
+One preliminary round warms the host and is excluded.
+
+Both reference interpreters check the fixtures. Every timed call must match
+all 800 register bytes, the 24-byte event, the remaining budget, the
+instruction counter and every byte of the mapped frames. Timings cover
+`kw_run`, including compilation. Setup and checking happen outside that
+interval. The standalone SDK and the browser kernel use different Wasm
+memory layouts. Use an application benchmark to confirm a speedup.
+
+The helper in `test/window-replay.mjs` accepts trusted in-memory fixtures
+only. It never needs a browser profile or guest snapshot. Keep the fixture
+bytes unchanged until the last replay. Call `close()` in a `finally` block
+to clear the CPU, registers and guest RAM in the SDK scratch area.
+
+Run `npm run bench:dispatch` to exercise shorter blocks. It also accepts
+a separate control SDK after `--`. Both benchmarks accept a second SDK
+path to use as the candidate in place of the local SDK. Only use trusted
+builds. The first two cases run a ring of 256 ARM64 blocks 50 times, retiring 163,200 instructions across 12,800 unconditional
+branches. The block lengths average 12.75 instructions, and 188 of the 256
+blocks have fewer than 16 instructions. The two layouts put identical
+amounts of work on 16 and 256 pages. Every branch crosses a page boundary
+so the decoder cannot fold the entire ring into a single trace.
+
+This is a deterministic stress test for block lookup, mapping changes and
+dispatch. Instruction lengths approximate an aggregate warmup histogram.
+All code is synthetic. The test omits the data traffic, conditional exits,
+operating system and scheduling seen in an application.
+
+The fixed-length cases use the same 256 entry addresses on 16 pages.
+Each pass retires 131,072 instructions. The blocks contain 1, 2, 4, 8, 16
+or 32 instructions, including the final branch. The output gives the
+length and number of blocks executed per pass. Shorter blocks replace
+adds with branches. Comparing the same case across builds highlights
+changes in the cost of crossing a block boundary.
+
+The dispatch benchmark also runs a mixed 256-page workload with integer
+operations, loads, stores and taken conditional branches. Each conditional
+branch skips a system call. The reference checks include the expected data
+page, final registers and exact instruction count. The reported page count
+covers code pages only. The mixed test uses one additional data page.
+
+### Measure interpreted ARM64 comparisons
+
+After building the SDK, use `npm run bench:comparisons` for a same-build
+control or `npm run bench:comparisons -- /path/to/control.wasm /path/to/candidate.wasm`
+to compare builds. Set `ROUNDS` to an even number from 2 through 100.
+The default is eight measured pairs per layout.
+
+Each scan reads 12,288 input words from a circular table. A match skips
+the rest of the equality tests. Misses update a rolling checksum. The
+test varies the number of comparisons and the distribution of matches.
+The expected flags, instruction count and register values are calculated
+directly from the input. The reference interpreter checks each layout.
+The timed engines use the decoded tier with guest compilation disabled.
+They alternate order, discard two warmup pairs and check every pass.
+The reported percentage is the median change in time within pairs.
+Negative values mean the candidate ran faster. Each layout exercises
+different guest code, so compare builds within the same layout.
+
+### Measure compiled ARM64 transfers
+
+After building the SDK, run `npm run bench:transfers` as a same-build control.
+Use `npm run bench:transfers -- /path/to/control.wasm /path/to/candidate.wasm`
+to compare two SDKs on a Wasm host with tail calls. Set `ROUNDS` to an even
+number from 2 through 100. The default is eight measured pairs per layout.
+
+Each fixture puts one block on each of 8 to 24 pages. It varies direct and
+register branches, block length and the final instruction budget. Both
+reference engines check the hand-computed result. Each timed engine starts
+fresh, warms for ten passes, then measures twelve passes with the same
+compilation history. Every pass checks the architectural state, memory,
+event and remaining budget. The output records warmup installs, additional
+compiles during timing and paired time changes. Negative values mean less
+time. A region can contain several blocks, so a guest branch need not cross
+a Wasm module boundary.

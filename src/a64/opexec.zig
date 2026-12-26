@@ -44,9 +44,9 @@ pub const Next = enum(u8) {
     side,
 };
 
-/// How `runOps` ended: the op that did not continue, and the budget left
-/// after the self-loop passes it charged.
-pub const Exit = struct { next: Next, op: [*]const Op, left: u64 };
+/// How `runOps` ended: the op that did not continue, and the extra
+/// instructions executed by self-loop passes.
+pub const Exit = struct { next: Next, op: [*]const Op, extra: u64, target: u64 };
 
 const ones: u64 = std.math.maxInt(u64);
 
@@ -69,6 +69,12 @@ inline fn nzcvPtr(x: [*]u64) *u32 {
 /// 0 -> 0, else all ones.
 inline fn all(v: u64) u64 {
     return 0 -% v;
+}
+// The decoder encodes AND, EOR and ORR as 1, 2 and 3. Select
+// between full results instead of constructing two 64-bit masks.
+inline fn logical(a: u64, b: u64, mode: u64) u64 {
+    const op = mode & 3;
+    return if (op == 1) a & b else if (op == 2) a ^ b else a | b;
 }
 inline fn condTaken(x: [*]u64, mask: u64) bool {
     return (mask >> @intCast(nzcvPtr(x).* >> 28)) & 1 != 0;
@@ -96,10 +102,15 @@ inline fn op2(v: u64, s1: u6, s2: u6, mask: u64) u64 {
     return @as(u64, @bitCast(t >> s2)) & mask;
 }
 /// Load result: sign extension by d (0 = none) and a 32-bit mask by g.
-inline fn ext(v: u64, w: u64) u64 {
+inline fn ext(value: anytype, w: u64) u64 {
+    const v: u64 = value;
     const s = sh(w, 4);
     const t: i64 = @bitCast(v << s);
-    return @as(u64, @bitCast(t >> s)) & (ones >> @intCast((w >> 51) & 32));
+    const result: u64 = @bitCast(t >> s);
+    // Word loads are either LDR Wt (already zero extended) or
+    // LDRSW Xt. Only byte and halfword forms can sign extend to Wt.
+    if (@TypeOf(value) == u32) return result;
+    return result & (ones >> @intCast((w >> 51) & 32));
 }
 
 inline fn Width(comptime h: H) type {
@@ -191,6 +202,142 @@ inline fn stored(r: u32) Next {
     };
 }
 
+// Use the same sufficient conditions as the compiled FP fast path
+// (jit/generic.zig). Wasm gives round-to-nearest and gradual underflow.
+// With FZ off, a result strictly inside the normal range rules out all
+// exceptions except inexact. Its sticky bit must already be set. Never
+// write a tentative value: NaNs and edge cases go to the original code.
+inline fn tryScalar(comptime U: type, s: c.St, raw: u32) bool {
+    @setFloatMode(.strict);
+    const F = if (U == u32) f32 else f64;
+    const mantissa = if (U == u32) 23 else 52;
+    const exponent_mask = if (U == u32) 255 else 2047;
+    const a: F = @bitCast(@as(U, @truncate(c.vq(s, c.rn(raw)))));
+    const b: F = @bitCast(@as(U, @truncate(c.vq(s, c.rm(raw)))));
+    const bits: U = @bitCast(switch (@as(u2, @truncate(raw >> 12))) {
+        0 => a * b,
+        1 => a / b,
+        2 => a + b,
+        3 => a - b,
+    });
+    const exp = (bits >> mantissa) & exponent_mask;
+    if (exp < 2 or exp == exponent_mask) return false;
+    c.setVq(s, c.rd(raw), bits);
+    return true;
+}
+
+// Handle simple wrapping integer arithmetic with one lane operation.
+// Clearing the unused upper half after computing all lanes is safe for
+// these independent, non-saturating operations.
+inline fn addLanes(comptime U: type, s: c.St, raw: u32) void {
+    const V = @Vector(128 / @bitSizeOf(U), U);
+    const a: V = @bitCast(c.vq(s, c.rn(raw)));
+    const b: V = @bitCast(c.vq(s, c.rm(raw)));
+    const v: u128 = @bitCast(if (c.bit(raw, 29)) a -% b else a +% b);
+    c.setVq(s, c.rd(raw), if (c.bit(raw, 30)) v else @as(u64, @truncate(v)));
+}
+
+// The same guard as the scalar fast path must hold for every active
+// lane. Check before committing, including when Vd aliases an input.
+inline fn fpLanes(comptime U: type, s: c.St, raw: u32, op: u2) bool {
+    @setFloatMode(.strict);
+    const F = if (U == u32) f32 else f64;
+    const V = @Vector(128 / @bitSizeOf(U), F);
+    const a: V = @bitCast(c.vq(s, c.rn(raw)));
+    const b: V = @bitCast(c.vq(s, c.rm(raw)));
+    const v: V = switch (op) {
+        0 => a * b,
+        1 => a / b,
+        2 => a + b,
+        3 => a - b,
+    };
+    const q = c.bit(raw, 30);
+    const lanes: [128 / @bitSizeOf(U)]U = @bitCast(v);
+    const mantissa = if (U == u32) 23 else 52;
+    const mask = if (U == u32) 255 else 2047;
+    inline for (lanes, 0..) |bits, i| {
+        if (q or i < 64 / @bitSizeOf(U)) {
+            const exp = (bits >> mantissa) & mask;
+            if (exp < 2 or exp == mask) return false;
+        }
+    }
+    const result: u128 = @bitCast(v);
+    c.setVq(s, c.rd(raw), if (q) result else @as(u64, @truncate(result)));
+    return true;
+}
+
+inline fn tryVector(s: c.St, raw: u32) bool {
+    if (raw & 0x9f20_fc00 == 0x0e20_8400) {
+        const size: u2 = @truncate(raw >> 22);
+        if (size == 3 and !c.bit(raw, 30)) return false;
+        switch (size) {
+            inline else => |k| addLanes(c.Elem(k), s, raw),
+        }
+        return true;
+    }
+    const op: u2 = switch (raw & 0xbfa0_fc00) {
+        0x2e20_dc00 => 0,
+        0x2e20_fc00 => 1,
+        0x0e20_d400 => 2,
+        0x0ea0_d400 => 3,
+        else => return false,
+    };
+    if (s.r.fpcr & ((3 << c.FPCR_RMODE_SHIFT) | c.FPCR_FZ) != 0 or s.r.fpsr & c.FPSR_IXC == 0) return false;
+    if (c.bit(raw, 22)) return c.bit(raw, 30) and fpLanes(u64, s, raw, op);
+    return fpLanes(u32, s, raw, op);
+}
+
+// Keep the full reference decoder out of the hot call path for groups
+// frequently left by the integer decoder. Only exact bit transfers are
+// local. All arithmetic and ordered accesses retain the group semantics.
+inline fn fallback(s: c.St, raw: u32) c.Error!c.Exit {
+    const n = c.rn(raw);
+    const d = c.rd(raw);
+    const e: c.Exit = switch (raw & 0x3fff_fc00) {
+        0x08df_fc00 => try @import("excl.zig").loadAcquire(s, @intCast(raw >> 30), n, d),
+        0x089f_fc00 => try @import("excl.zig").storeRelease(s, @intCast(raw >> 30), n, d),
+        else => switch (decode.route(raw)) {
+            .fp => fp: {
+                // Scalar FMUL / FDIV / FADD / FSUB only, S and D forms.
+                if (comptime @import("builtin").cpu.arch.isWasm()) {
+                    if (raw & 0xffa0_cc00 == 0x1e20_0800 and
+                        s.r.fpcr & ((3 << c.FPCR_RMODE_SHIFT) | c.FPCR_FZ) == 0 and
+                        s.r.fpsr & c.FPSR_IXC != 0)
+                    {
+                        const ok = if (c.bit(raw, 22)) tryScalar(u64, s, raw) else tryScalar(u32, s, raw);
+                        if (ok) break :fp .next;
+                    }
+                }
+                switch (raw & 0xffff_fc00) {
+                    0x1e26_0000 => c.setX(s, d, c.vs(s, n)),
+                    0x1e27_0000 => c.setVs(s, d, c.wr(s, n)),
+                    0x9e66_0000 => c.setX(s, d, c.vd(s, n)),
+                    0x9e67_0000 => c.setVd(s, d, c.xr(s, n)),
+                    else => break :fp try @call(.never_inline, @import("fp.zig").exec, .{ s, raw }),
+                }
+                break :fp .next;
+            },
+            .simd_arith => simd: {
+                if (comptime @import("builtin").cpu.arch.isWasm()) {
+                    if (tryVector(s, raw)) break :simd .next;
+                }
+                break :simd try @call(.never_inline, @import("simd_arith.zig").exec, .{ s, raw });
+            },
+            .simd_move => move: {
+                switch (raw & 0xffff_ffe0) {
+                    0x6f00_e400 => c.setVq(s, d, 0),
+                    0x6f07_e7e0 => c.setVq(s, d, std.math.maxInt(u128)),
+                    else => break :move try @call(.never_inline, @import("simd_move.zig").exec, .{ s, raw }),
+                }
+                break :move .next;
+            },
+            else => return @call(.never_inline, decode.exec, .{ s, raw }),
+        },
+    };
+    if (e == .next) s.r.pc +%= 4;
+    return e;
+}
+
 noinline fn execGeneric(cpu: *Cpu, x: [*]u64, raw: u32, pc: u64) Next {
     kwemu.count(cpu, "generic_ops", 1);
     if (kwemu.stats_on) cpu.priv.stats.jit.hb_gen[tier.Ax.gen_class + tier.genClass(raw)] += 1;
@@ -199,7 +346,7 @@ noinline fn execGeneric(cpu: *Cpu, x: [*]u64, raw: u32, pc: u64) Next {
     const regs: *Regs = @ptrCast(@alignCast(x));
     regs.pc = pc;
     const s: c.St = .{ .r = regs, .h = &cpu.priv.hart, .m = cpu };
-    const e = decode.exec(s, raw) catch return .fault;
+    const e = fallback(s, raw) catch return .fault;
     return switch (e) {
         .next => blk: {
             if (cpu.priv.smc != 0) break :blk .stop;
@@ -327,7 +474,7 @@ noinline fn rev1(x: [*]u64, w: u64) void {
 
 /// Execute op `o` (kind `h`, comptime; `w` its first 8 bytes). `end_pc`: the
 /// block's fall-through.
-pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64) Next {
+pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, target: *u64) Next {
     const imm = o[0].imm;
     switch (h) {
         .nop => return .cont,
@@ -358,7 +505,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         .logic_i => {
             const a = slot(x, w, 2).*;
             const e = fld(w, 5);
-            slot(x, w, 1).* = (((a & imm) & all(e & 1)) | ((a ^ imm) & all(e >> 1))) & (ones >> sh(w, 4));
+            slot(x, w, 1).* = logical(a, imm, e) & (ones >> sh(w, 4));
             return .cont;
         },
         .ands_i => {
@@ -369,8 +516,9 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         },
         .addsub_r => {
             const g = fld(w, 7);
-            const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm) ^ all(g & 1);
-            slot(x, w, 1).* = (slot(x, w, 2).* +% b +% (g & 1)) & (ones >> @intCast((g & 8) << 2));
+            const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm);
+            const a = slot(x, w, 2).*;
+            slot(x, w, 1).* = (if (g & 1 == 0) a +% b else a -% b) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .addsubs_r => {
@@ -384,8 +532,9 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
         },
         .add_rr => {
             const g = fld(w, 7);
-            const b = slot(x, w, 3).* ^ all(g & 1);
-            slot(x, w, 1).* = (slot(x, w, 2).* +% b +% (g & 1)) & (ones >> @intCast((g & 8) << 2));
+            const b = slot(x, w, 3).*;
+            const a = slot(x, w, 2).*;
+            slot(x, w, 1).* = (if (g & 1 == 0) a +% b else a -% b) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .adds_rr => {
@@ -400,7 +549,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             const g = fld(w, 7);
             const a = slot(x, w, 2).*;
             const b = op2(slot(x, w, 3).*, sh(w, 4), sh(w, 5), imm) ^ all((g >> 2) & 1);
-            slot(x, w, 1).* = (((a & b) & all(g & 1)) | ((a ^ b) & all((g >> 1) & 1))) & (ones >> @intCast((g & 8) << 2));
+            slot(x, w, 1).* = logical(a, b, g) & (ones >> @intCast((g & 8) << 2));
             return .cont;
         },
         .logic_ror => {
@@ -410,7 +559,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             const v = slot(x, w, 3).*;
             const b = std.math.rotr(u64, (v & m) | ((v << cw) & ~m), sh(w, 4)) ^ all((g >> 2) & 1);
             const a = slot(x, w, 2).*;
-            slot(x, w, 1).* = (((a & b) & all(g & 1)) | ((a ^ b) & all((g >> 1) & 1))) & m;
+            slot(x, w, 1).* = logical(a, b, g) & m;
             return .cont;
         },
         .ands_r => {
@@ -512,8 +661,7 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             return .cont;
         },
         .ldr8_i, .ldr16_i, .ldr32_i, .ldr64_i => {
-            const v = ld(Width(h), cpu, slot(x, w, 2).* +% imm) orelse return .fault;
-            slot(x, w, 1).* = if (h == .ldr64_i) v else ext(v, w);
+            slot(x, w, 1).* = loadImmediate(h, cpu, x, w, imm) orelse return .fault;
             return .cont;
         },
         .ldr8_w, .ldr16_w, .ldr32_w, .ldr64_w => {
@@ -658,12 +806,12 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             };
             switch (h) {
                 .bcond, .cbz, .tbz => {
-                    x[ops.zr] = if (taken) imm else end_pc;
+                    target.* = if (taken) imm else end_pc;
                     return .done;
                 },
                 else => {
                     if (!taken) return .cont;
-                    x[ops.zr] = imm;
+                    target.* = imm;
                     return .side;
                 },
             }
@@ -674,29 +822,30 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             return .cont;
         },
         .b => {
-            x[ops.zr] = imm;
+            target.* = imm;
             return .done;
         },
         .bl => {
             x[30] = end_pc;
-            x[ops.zr] = imm;
+            target.* = imm;
             return .done;
         },
         .br => {
-            x[ops.zr] = c.untag(slot(x, w, 2).*);
+            target.* = c.untag(slot(x, w, 2).*);
             return .done;
         },
         .blr => {
             const t = c.untag(slot(x, w, 2).*);
             x[30] = end_pc;
-            x[ops.zr] = t;
+            target.* = t;
             return .done;
         },
         .goto => {
-            x[ops.zr] = imm;
+            target.* = imm;
             return .done;
         },
         .generic => return execGeneric(cpu, x, @truncate(w >> 32), imm),
+        _ => unreachable,
     }
 }
 
@@ -706,9 +855,42 @@ fn sdiv(sf: bool, a: u64, b: u64) u64 {
     return @import("dp_reg.zig").sdiv(sf, a, b);
 }
 
+inline fn loadImmediate(comptime h: H, cpu: *Cpu, x: [*]u64, w: u64, imm: u64) ?u64 {
+    const v = ld(Width(h), cpu, slot(x, w, 2).* +% imm) orelse return null;
+    return if (h == .ldr64_i) v else ext(v, w);
+}
+
+inline fn compare(comptime immediate: bool, x: [*]u64, left: u64, w: u64, o: [*]const Op) void {
+    // W operands use the upper half so the signed and unsigned
+    // relations below are identical at either architectural width.
+    const width = if (immediate) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
+    const a = left << width;
+    const b = if (immediate) ~o[0].imm else slot(x, w, 3).* << width;
+    // For CMP, signed less-than is N xor V. Obtain V from that
+    // relation and the wrapped sign, and C from unsigned ordering.
+    // N contributes to bits 3 and 0 before the xor with signed LT.
+    const n: u32 = @intCast((a -% b) >> 63);
+    const less: u32 = @intFromBool(@as(i64, @bitCast(a)) < @as(i64, @bitCast(b)));
+    const zero: u32 = @intFromBool(a == b);
+    const carry: u32 = @intFromBool(a >= b);
+    nzcvPtr(x).* = ((n * 9 ^ less) | (zero << 2) | (carry << 1)) << 28;
+}
+
 /// The first 8 bytes of an op in one load.
 inline fn word(o: [*]const Op) u64 {
     return @as(*const u64, @ptrCast(o)).*;
+}
+
+// Statistics use logical handlers even when one dispatch covers several
+// slots. op_hist[144..150] is reserved below tier.Ar.base.
+inline fn countOp(cpu: *Cpu, comptime h: H) void {
+    if (!kwemu.stats_on) return;
+    cpu.priv.stats.op_hist[@intFromEnum(h)] += 1;
+    const g = &cpu.priv.stats.jit.hb_gen;
+    if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
+}
+inline fn groupStat(cpu: *Cpu, comptime index: usize) void {
+    if (kwemu.stats_on) cpu.priv.stats.op_hist[144 + index] += 1;
 }
 
 /// Run the ops from `o0` until one does not return .cont. A block of `n`
@@ -717,23 +899,147 @@ inline fn word(o: [*]const Op) u64 {
 /// interrupt is pending and no other CPU invalidated code (the poll at
 /// every block end); anything that could invalidate the block itself (a
 /// store into decoded code, IC IVAU) ends it with .stop.
-pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u64, left0: u64) Exit {
-    @setEvalBranchQuota(10000);
-    var left = left0;
+pub inline fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) Exit {
+    // The shared-memory kernel lowers its Wasm64 object after linking.
+    // Inline here so LLVM can forward the exit fields into the tier loop.
+    // For standalone Wasm, keep the smaller call boundary instead.
+    if (c.smp) return @call(.always_inline, dispatch, .{ o0, x, cpu, block, left0 });
+    // One Wasm i64. Bits 0..2 are the exit, bits 4..10 the final
+    // op index (including a possible goto after word 64). Only the
+    // extra work of a self loop occupies the remaining high bits.
+    const result = @call(.never_inline, dispatch, .{ o0, x, cpu, block, left0 });
+    return .{
+        .next = @enumFromInt(result & 7),
+        .op = o0 + @as(usize, @intCast((result >> 4) & 127)),
+        .extra = result >> 11,
+        .target = 0, // Packed dispatch already published the PC.
+    };
+}
+
+comptime {
+    std.debug.assert(@sizeOf(Op) == 16);
+    std.debug.assert(tier.max_block < 128);
+    for (@typeInfo(Next).@"enum".fields) |field| std.debug.assert(field.value < 8);
+}
+
+fn dispatch(o0: [*]const Op, x: [*]u64, cpu: *Cpu, block: *const kwemu.Block, left0: u64) if (c.smp) Exit else u64 {
+    @setEvalBranchQuota(180000);
+    const end_pc = block.end_pc;
+    const pc0 = block.pc;
+    const size: u64 = block.ninsn;
+    // A larger caller budget stays intact in the tier loop. At most
+    // this much extra work fits in a single return value, so yield back
+    // at a full block boundary before the delta could overflow.
+    const packed_limit = @min(left0, std.math.maxInt(u53));
+    var left: u64 = packed_limit;
+    var extra: u64 = 0;
     var o = o0;
+    const P = @import("plan.zig");
     var w = word(o);
     // One central dispatch (a plain loop around the switch); see kwemu.md.
     // What follows an op that does not continue is outside the switch, so
-    // `inline else` does not copy it into every kind that can leave
+    // inlining handlers does not copy it into every kind that can leave
     // (a64/performance.md, Rejected designs: the smaller function runs cold
     // code 4-8% faster).
     while (true) {
-        const r: Next = switch (@as(H, @enumFromInt(@as(u8, @truncate(w))))) {
-            inline else => |h| blk: {
-                if (kwemu.stats_on) {
-                    cpu.priv.stats.op_hist[@intFromEnum(h)] += 1;
-                    const g = &cpu.priv.stats.jit.hb_gen;
-                    if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
+        groupStat(cpu, 0);
+        var destination: u64 = 0;
+        const target = if (c.smp) &destination else &x[ops.zr];
+        const r: Next = switch (@as(u8, @truncate(w))) {
+            inline P.eq_i, P.eq_r => |id| blk: {
+                const immediate = id == P.eq_i;
+                if (!@import("kwemu_options").pairs) unreachable;
+                const lhs = slot(x, w, 2).*;
+                while (true) {
+                    countOp(cpu, if (immediate) .adds_i else .adds_rr);
+                    countOp(cpu, .bcond_x);
+                    groupStat(cpu, 1);
+                    groupStat(cpu, 2);
+                    groupStat(cpu, 4);
+                    const width = if (immediate) sh(w, 4) else @as(u6, @intCast((fld(w, 7) & 8) << 2));
+                    const right = if (immediate) ~o[0].imm else slot(x, w, 3).* << width;
+                    o += 1;
+                    if ((lhs << width) == right) {
+                        // Equal subtraction always leaves Z and C set.
+                        nzcvPtr(x).* = 0x6000_0000;
+                        target.* = o[0].imm;
+                        break :blk .side;
+                    }
+                    // No interruption point before the next flag write.
+                    if (@intFromEnum(o[1].h) != id) break :blk .cont;
+                    o += 1;
+                    w = word(o);
+                }
+            },
+            inline P.cmp_i, P.cmp_r => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                countOp(cpu, if (id == P.cmp_i) .adds_i else .adds_rr);
+                countOp(cpu, .bcond_x);
+                groupStat(cpu, 1);
+                groupStat(cpu, 2);
+                groupStat(cpu, 4);
+                compare(id == P.cmp_i, x, slot(x, w, 2).*, w, o);
+                o += 1;
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
+            },
+            inline P.forwarded...P.cmp_i - 1 => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                const load = P.loads[(id - P.forwarded) / 2];
+                const immediate = (id - P.forwarded) & 1 == 0;
+                groupStat(cpu, 1);
+                countOp(cpu, load);
+                const value = loadImmediate(load, cpu, x, w, o[0].imm) orelse break :blk .fault;
+                // Commit first. The register RHS may name this same
+                // register. A load fault returns with o still on the load.
+                slot(x, w, 1).* = value;
+                o += 1;
+                groupStat(cpu, 2);
+                countOp(cpu, if (immediate) .adds_i else .adds_rr);
+                compare(immediate, x, value, word(o), o);
+                groupStat(cpu, 3);
+                groupStat(cpu, 4);
+                countOp(cpu, .bcond_x);
+                o += 1;
+                break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
+            },
+            inline P.kinds...P.kinds + P.pairs.len - 1 => |id| blk: {
+                if (!@import("kwemu_options").pairs) unreachable;
+                const pair = P.pairs[id - P.kinds];
+                groupStat(cpu, 1);
+                countOp(cpu, pair[0]);
+                const r0 = doOp(pair[0], w, o, x, cpu, end_pc, target);
+                if (r0 != .cont) break :blk r0;
+                o += 1;
+                groupStat(cpu, 2);
+                countOp(cpu, pair[1]);
+                if ((pair[0] == .adds_rr or pair[0] == .adds_i) and pair[1] == .bcond_x) groupStat(cpu, 4);
+                const r1 = doOp(pair[1], word(o), o, x, cpu, end_pc, target);
+                if (pair[1] == .adds_rr or pair[1] == .adds_i or pair[1] == .ands_i) {
+                    const id1 = @intFromEnum(o[0].h);
+                    if ((id1 >= P.kinds and id1 < P.kinds + 3) or id1 >= P.cmp_i) {
+                        o += 1;
+                        groupStat(cpu, 3);
+                        countOp(cpu, .bcond_x);
+                        if (pair[1] == .adds_rr or pair[1] == .adds_i) groupStat(cpu, 4);
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
+                    }
+                }
+                break :blk r1;
+            },
+            else => unreachable,
+            inline 0...P.kinds - 1 => |id| blk: {
+                const h: H = @enumFromInt(id);
+                countOp(cpu, h);
+                if (h == .generic and !kwemu.stats_on) {
+                    // A final generic op is followed by a synthetic goto.
+                    // Keep the single-op callback and its trap handling.
+                    // Advance the cursor only after normal retirement.
+                    while (true) {
+                        const step = doOp(h, w, o, x, cpu, end_pc, target);
+                        if (step != .cont or o[1].h != h) break :blk step;
+                        o += 1;
+                        w = word(o);
+                    }
                 }
                 if (@import("kwemu_options").runs and !kwemu.stats_on and
                     (h == .ldp64 or h == .stp64 or h == .mov))
@@ -743,34 +1049,57 @@ pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u
                     // after success so faults and code writes still report
                     // the exact slot, even on a mid-block JIT hand-back.
                     while (true) {
-                        const step = doOp(h, w, o, x, cpu, end_pc);
+                        const step = doOp(h, w, o, x, cpu, end_pc, target);
                         if (step != .cont or o[1].h != h) break :blk step;
                         o += 1;
                         w = word(o);
                     }
                 }
-                const next = doOp(h, w, o, x, cpu, end_pc);
+                const next = doOp(h, w, o, x, cpu, end_pc, target);
                 if (@import("kwemu_options").fuse and !kwemu.stats_on and (h == .adds_i or h == .adds_rr)) {
                     // Both operations always have a successor. Leave the
                     // two op slots intact for JIT entries, budgets and
                     // exact side-exit refunds.
                     if (o[1].h == .bcond_x) {
                         o += 1;
-                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc, target);
                     }
                 }
                 break :blk next;
             },
         };
         if (r != .cont) {
-            if (r == .done and x[ops.zr] == pc0 and left >= n and tier.quiet(cpu)) {
-                left -= n;
-                x[ops.zr] = 0;
-                o = o0;
-                w = word(o);
-                continue;
+            if (!c.smp) {
+                if (r == .done and x[ops.zr] == pc0 and left >= size and tier.quiet(cpu)) {
+                    left -= size;
+                    x[ops.zr] = 0;
+                    o = o0;
+                    w = word(o);
+                    continue;
+                }
+                const bytes: u32 = @intCast(@intFromPtr(o) - @intFromPtr(o0));
+                const result = bytes | @intFromEnum(r);
+                return result | ((packed_limit - left) << 11);
             }
-            return .{ .next = r, .op = o, .left = left };
+            if (r == .done and destination == block.pc) {
+                // A hand-back has left0 == 0. Only self-loops can use
+                // additional countdown credit, so limit them here.
+                const jc = @import("../emu/jitcore.zig");
+                const limit: u64 = if (jc.enabled and block.jx.st != jc.never)
+                    @min(left0, block.jx.st)
+                else
+                    left0;
+                const n = block.ninsn;
+                if (limit - extra >= n and tier.quiet(cpu)) {
+                    extra += n;
+                    o = o0;
+                    w = word(o);
+                    continue;
+                }
+            }
+            // The caller publishes the PC for branch exits. On a
+            // trap or fault it computes the exact PC from the op index.
+            return .{ .next = r, .op = o, .extra = extra, .target = destination };
         }
         o += 1;
         w = word(o);

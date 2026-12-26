@@ -434,10 +434,16 @@ pub const Machine = struct {
         m.print("[kwemu-stats] lookups_slow={d} revalidated={d} decoded={d} resets={d} blocks={d} block_insns={d} single_steps={d} walks r/w/x={d}/{d}/{d} generic={d}\n", .{
             st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7], st[8], st[9], st[10],
         });
-        const hist = st[11..][0..192];
+        // The histogram tail also holds dispatch, arena and FP counters.
+        // Mixing these into the denominator would misreport op shares.
+        const hist = st[11..][0..144];
+        const groups = st[11 + 144 ..][0..5];
+        m.print("[unoarm-dispatch] dispatches={d} groups={d} second={d} third={d} adds_branch={d}\n", .{
+            groups[0], groups[1], groups[2], groups[3], groups[4],
+        });
         var total: u64 = 0;
         for (hist) |v| total += v;
-        var done: [192]bool = @splat(false);
+        var done: [hist.len]bool = @splat(false);
         m.print("[kwemu-ops]", .{});
         for (0..40) |_| {
             var best: usize = 0;

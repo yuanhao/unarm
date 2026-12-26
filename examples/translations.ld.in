@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (C) 2026 Yuanhao Li */
+ENTRY(_start)
+PHDRS {
+    one PT_LOAD FLAGS(5);
+    two PT_LOAD FLAGS(5);
+    three PT_LOAD FLAGS(5);
+}
+SECTIONS {
+    .text 0x10000 : { *(.text*) } :one
+    .second (0x10000 + @GAP@) : { *(.second) } :two
+    .third (0x10000 + 2 * @GAP@) : { *(.third) } :three
+}

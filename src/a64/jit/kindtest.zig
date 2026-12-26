@@ -220,10 +220,9 @@ pub fn kind(comptime h: ops.H, gen: Gen, opt: Opt) !void {
         if (th.resv != rh.resv or th.resv_val != rh.resv_val or T.cpu.priv.a64.excl_size != Rf.cpu.priv.a64.excl_size or
             T.cpu.priv.a64.excl_val2 != Rf.cpu.priv.a64.excl_val2) bad = true;
         // What was decoded and compiled.
-        const arena = T.cpu.opArena(ops.Op);
         for (&T.cpu.priv.blocks) |*b| {
-            if (b.pc == std.math.maxInt(u64)) continue;
-            const o = arena[b.op..][0..b.n];
+            if (b.pc == std.math.maxInt(u64) or b.op == kwemu.op_gone) continue;
+            const o = jit.ops(T.cpu, b);
             var u: usize = 0;
             while (u < o.len and jit.supported(o[u])) u += 1;
             for (o, 0..) |x, k| {

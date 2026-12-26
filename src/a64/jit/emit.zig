@@ -170,6 +170,33 @@ pub fn usage(o: Op) Use {
     };
 }
 
+/// Keep the original instruction indices for precise exits and budget refunds.
+/// Only a fault-free run with no side exit may be scheduled as a unit.
+pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
+    const opt = @import("optimizer.zig");
+    var pc = b.pc;
+    var k: usize = 0;
+    while (k < all.len) {
+        const n = opt.window(all[k..]);
+        if (n >= 2) {
+            vec.flush(e);
+            if (e.x.stale) {
+                reload(e);
+                e.x.stale = false;
+            }
+            opt.compile(e, all[k..][0..n]);
+            k += n;
+            pc +%= n * 4;
+        } else {
+            const o = all[k];
+            emitOp(e, o, k, pc, b, self_loop);
+            pc = nextPc(o, pc);
+            k += 1;
+        }
+    }
+    return pc;
+}
+
 pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
     const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
     const fast = if (family(o.h) == .none) gen.decode(o.aux()) else null;
@@ -281,8 +308,80 @@ pub const l_va = cm.l_va;
 pub const l_e = cm.l_e;
 pub const l_region = cm.l_region;
 
+// Only mutate the owning cache entry. The compiler also accepts views
+// copied onto the stack, which need no update to the cache metadata.
+fn normalize(cpu: *Cpu, b: *const Block, items: []Op) void {
+    if (!@import("kwemu_options").pairs) return;
+
+    if (!b.layout.planned) return;
+
+    @import("../plan.zig").expand(items);
+    const block_array = &cpu.priv.blocks;
+    const i = (@intFromPtr(b) -% @intFromPtr(block_array)) / @sizeOf(Block);
+    if (i >= block_array.len or &block_array[i] != b) return;
+    block_array[i].layout.planned = false;
+    if (!jc.enabled or kwemu.stats_on) return;
+    const st = &cpu.priv.jit;
+    // Overflow leaves a valid single-op stream. A later compiler
+    // consumer can still read it and every slot remains executable.
+    if (st.n_opened == st.opened.len) return;
+    st.opened[st.n_opened] = @intCast(i);
+    st.n_opened += 1;
+}
+
+// No guest instructions run between gathering a region and returning
+// from the compiler. Rebuild once here instead of testing every block
+// entered by the interpreter. Re-read the current op number and length:
+// a block may have moved, been shortened, or lost its arena allocation.
+pub fn restoreGroups(cpu: *Cpu) void {
+    if (!jc.enabled or kwemu.stats_on or !@import("kwemu_options").pairs) return;
+    const st = &cpu.priv.jit;
+    for (st.opened[0..st.n_opened]) |idx| {
+        const b = &cpu.priv.blocks[idx];
+        if (b.layout.planned or b.pc == ~@as(u64, 0) or b.op == kwemu.op_gone) continue;
+        const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+        @import("../plan.zig").restore(items);
+        b.layout.planned = true;
+    }
+    st.n_opened = 0;
+}
+
 pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
-    return cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+    const items = cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+    // Dispatch groups can also cover a compiled hand-back. Recover the exact
+    // instruction stream before any compiler consumer or tenured copy.
+    normalize(cpu, b, items);
+    return items;
+}
+
+/// Keep the observed path rather than promoting its unused suffix.
+/// Only fresh, uncompiled nursery copies are eligible. No installed
+/// module can refer to these slots. Original page marks may cover
+/// additional bytes, which is conservative for code invalidation.
+pub fn compactTrace(cpu: *Cpu, b: *Block, k: usize) void {
+    if (k == 0 or k + 8 > b.ninsn or b.op >= cpu.priv.nursery or b.jx.st == jc.never or b.jx.st >= jc.compiled) return;
+    const items = cpu.opArena(Op)[b.op..][0..b.n];
+    normalize(cpu, b, items);
+    const branch_op = &items[k - 1];
+    // The branch is still evaluated. If the prediction fails the
+    // normal lookup starts at its exact architectural fall-through.
+    // Resolve the continuation before removing the side-exit tag.
+    // The decoded path may follow the original taken destination.
+    const continuation = tier.pcAt(cpu, b, k);
+    branch_op.h = switch (branch_op.h) {
+        .bcond_x => .bcond,
+        .cbz_x => .cbz,
+        .tbz_x => .tbz,
+        else => return,
+    };
+    b.end_pc = continuation;
+    // Keep the instruction guard adjacent to the shortened stream.
+    // Forward order also handles an overlapping raw-word copy.
+    const raw: [*]const u32 = @ptrCast(items.ptr + b.n);
+    const dest: [*]u32 = @ptrCast(items.ptr + k);
+    for (0..k) |i| dest[i] = raw[i];
+    b.n = @intCast(k);
+    b.ninsn = @intCast(k);
 }
 
 /// Arena slots of a block: its ops, then its raw words (tier.Blocks).
@@ -498,6 +597,7 @@ pub const targets = branch.targets;
 pub const clusterEdges = branch.clusterEdges;
 pub const memberTail = branch.memberTail;
 pub const indirect = branch.indirect;
+pub const dispatch = branch.dispatch;
 
 const a64_off = jc.priv_off + @offsetOf(@FieldType(Cpu, "priv"), "a64");
 

@@ -78,3 +78,19 @@ test('chained execution preserves instruction budgets and output', () => {
   assert.equal(engine.load(sum, {mode:'decoded', chain:true}).state().jit.chaining, false);
   assert.throws(() => engine.load(sum, {chain:1}), /chain/);
 });
+
+test('integer chains preserve full state across JIT, decoded and reference execution', async () => {
+  const elf = await read('integer.elf');
+  let expected;
+  for (const mode of ['jit', 'decoded', 'reference']) {
+    const {jit, ...result} = engine.run(elf, {mode});
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.instructions, 2555910n);
+    assert.equal(result.x[1], 0xfedccdefabcd8001n);
+    assert.equal(result.x[20], 0n);
+    assert.equal(jit.failures, 0);
+    assert.equal(jit.compiled > 0, mode === 'jit');
+    expected ??= result;
+    assert.deepEqual(result, expected);
+  }
+});

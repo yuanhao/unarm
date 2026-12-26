@@ -8,12 +8,21 @@
     ".": { "types": "./lib/index.d.mts", "import": "./lib/index.mjs" },
     "./engine.wasm": "./zig-out/unoarm.wasm"
   },
-  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
+  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "demo": "node examples/run.mjs",
-    "test": "node --test test/sdk.test.mjs",
+    "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
+    "bench:comparisons": "node examples/measure-comparisons.mjs",
+    "bench:transfers": "node examples/measure-transfers.mjs",
+    "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
+    "bench:replay": "node examples/measure-window-replay.mjs",
+    "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
+    "bench:decoded": "node examples/measure-decoded.mjs",
+    "bench:translations": "sh scripts/measure-translations.sh",
+    "bench:warmup": "sh scripts/measure-trace-warmup.sh",
+    "bench:compiler": "sh scripts/measure-codegen.sh",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",
     "start": "node scripts/serve.mjs"

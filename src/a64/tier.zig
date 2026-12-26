@@ -33,6 +33,21 @@ const Block = kwemu.Block;
 const Regs = c.Regs;
 
 pub const max_block = 64;
+comptime {
+    std.debug.assert(max_block + 1 <= std.math.maxInt(u8));
+}
+
+/// Read the last observed side exit only when the decoded copy expires.
+/// Retain the usual block length unless a substantial suffix was skipped.
+/// A shortened block ends at a terminator. If it expires without a new
+/// early exit, its next decode can grow to full length again.
+pub inline fn exitHint(n: u16, observation: u32) u8 {
+    if (!path_engine.learns) return 0;
+    const k = path_engine.sideIndex(observation);
+    if (k == 0 or k + 16 > n) return 0;
+    // The top bit only permits a different layout on a fresh decode.
+    return @as(u8, @intCast(k)) | if (path_engine.stable(observation)) @as(u8, 128) else 0;
+}
 const page_mask: u64 = 0xfff;
 
 // A hint requests a legal terminator at one position. No instruction,
@@ -62,8 +77,28 @@ pub const Blocks = struct {
         const at = cpu.opIndex(index);
         const o = arena[at..][0..b.ninsn];
         const raw: [*]const u32 = @ptrCast(arena + at + b.n);
-        var pc = b.pc;
-        for (o, 0..) |op, k| {
+        // The prefix never crosses a page. Adjacent pairs are compared
+        // together without reading the decoded operands. Trimmed compiled
+        // traces can be shorter than the span recorded at decode time.
+        const span: usize = @min(b.ninsn, b.layout.span);
+        const pairs: [*]align(4) const u64 = @ptrCast(raw);
+        var i: usize = 0;
+        if (comptime @import("builtin").cpu.arch.endian() == .little) {
+            while (i + 8 <= span) : (i += 8) {
+                var diff: u64 = 0;
+                inline for (0..4) |j| {
+                    diff |= Cpu.hostRead(u64, host + 4 * i + j * 8) ^ pairs[i / 2 + j];
+                }
+                if (diff != 0) return false;
+            }
+            while (i + 2 <= span) : (i += 2)
+                if (Cpu.hostRead(u64, host + 4 * i) != pairs[i / 2]) return false;
+        }
+        while (i < span) : (i += 1)
+            if (Cpu.hostRead(u32, host + 4 * i) != raw[i]) return false;
+        if (span == b.ninsn) return true;
+        var pc = if (span == 0) b.pc else ops.nextPc(o[span - 1], b.pc +% (4 * (span - 1)));
+        for (o[span..], span..) |op, k| {
             if (Cpu.hostRead(u32, page + (pc & page_mask)) != raw[k]) return false;
             pc = ops.nextPc(op, pc);
         }
@@ -71,6 +106,10 @@ pub const Blocks = struct {
     }
 
     pub fn decode(cpu: *Cpu, b: *Block, pc: u64, host: u64) void {
+        decodeWithHint(cpu, b, pc, host, 0);
+    }
+
+    pub fn decodeWithHint(cpu: *Cpu, b: *Block, pc: u64, host: u64, hint: u8) void {
         const start: u32 = @intCast(cpu.priv.ops_used);
         const arena = cpu.opArena(Op);
         const o = arena[start..][0 .. max_block + 1];
@@ -81,6 +120,8 @@ pub const Blocks = struct {
         var cur = pc;
         var end = false;
         var mask: u64 = 0;
+        var span: usize = max_block;
+        var followed: ?ops.H = null;
         const stop: usize = if (kwemu.learn_exit) cpu.priv.stop_hint[hintIndex(pc)] ^ 63 else 63;
         while (n < max_block) {
             const inst = Cpu.hostRead(u32, page + (cur & page_mask));
@@ -96,7 +137,17 @@ pub const Blocks = struct {
             // without a lookup (see `run`).
             if (end and n + 1 < max_block and n != stop) {
                 if (ops.sideExit(d.h())) |hx| {
-                    if (d.imm != pc) {
+                    // A hint only selects a layout. Check the current
+                    // opcode and keep both successors reachable. Never
+                    // decode across a page or repeat a backwards edge.
+                    if (n + 1 == (hint & 127) and hint & 128 != 0 and
+                        d.imm > next and d.imm & ~page_mask == vpage and d.imm != pc and next & page_mask != 0)
+                    {
+                        cur = ops.followTaken(&d, hx, next);
+                        followed = hx;
+                        span = @min(span, n + 1);
+                        end = false;
+                    } else if (d.imm != pc and n + 1 != (hint & 127)) {
                         d.lo = (d.lo & ~@as(u64, 0xff)) | @intFromEnum(hx);
                         end = false;
                     }
@@ -107,6 +158,7 @@ pub const Blocks = struct {
                             const link = (next -% vpage); // 4..4096: may be the next page
                             d.lo = ops.opLo(.bl_f, 0, 0, 0, @truncate(link), @truncate(link >> 8), 0, 0);
                         } else d.lo = @intFromEnum(ops.H.b_f);
+                        span = @min(span, n + 1);
                         cur = t;
                         end = false;
                     }
@@ -123,6 +175,12 @@ pub const Blocks = struct {
             o[n] = .{ .h = .goto, .imm = cur };
             n += 1;
         }
+        if (@import("kwemu_options").pairs) {
+            @import("plan.zig").plan(o[0..n]);
+            // Keep the side-exit tag visible to nextPc during validation
+            // and fault recovery, even when it could lead a dispatch pair.
+            if (followed) |h| o[(hint & 127) - 1].h = h;
+        }
         // Volatile: a plain copy loop becomes a memcpy call (an import).
         const words: [*]volatile u32 = @ptrCast(arena + start + n);
         for (0..ninsn) |k| words[k] = raw[k];
@@ -136,6 +194,7 @@ pub const Blocks = struct {
             .op = start,
             .n = @intCast(n),
             .ninsn = @intCast(ninsn),
+            .layout = .{ .planned = @import("kwemu_options").pairs, .span = @intCast(@min(span, ninsn)) },
             .mask = mask,
         };
     }
@@ -143,8 +202,10 @@ pub const Blocks = struct {
 
 /// pc of the op `k` instructions into block `b`.
 pub fn pcAt(cpu: *Cpu, b: *const Block, k: usize) u64 {
-    var pc = b.pc;
-    for (cpu.opArena(Op)[cpu.opIndex(b.op)..][0..k]) |o| pc = ops.nextPc(o, pc);
+    // The branch at span - 1 still needs to update the PC when k == span.
+    const linear: usize = @min(k, b.layout.span -| 1);
+    var pc = b.pc +% linear * 4;
+    for (cpu.opArena(Op)[cpu.opIndex(b.op)..][linear..k]) |o| pc = ops.nextPc(o, pc);
     return pc;
 }
 
@@ -157,13 +218,13 @@ pub fn pcAt(cpu: *Cpu, b: *const Block, k: usize) u64 {
 //
 // Several CPUs (an SMP kernel, each CPU with its own struct kw_cpu): a store
 // by one CPU is not seen by another's tracking. On hardware IC IVAU is
-// broadcast to the inner-shareable domain. Here it bumps `code_epoch`, the
-// one word of kwemu's static data besides excl.zig's pair_lock (all CPU
-// threads share the linear memory), and every CPU compares the epoch with
-// the one it last saw at each kw_run entry (every exception return) and at
-// every block end, where it also polls *irq_pending; on a change it retires
-// all its exec-TLB generations (each block is revalidated against memory
-// before it runs again). Guarantee: once IC IVAU has retired on one CPU,
+// broadcast to the inner-shareable domain. Here it bumps code_epoch.
+// The threads share linear memory. Each CPU compares its last seen epoch
+// at kw_run entry and at every block end where it polls *irq_pending.
+// If the log covers every intervening ticket, retire the executable
+// generations of every alias of each changed physical page. A missing
+// ticket requires full retirement. Stale blocks are checked against
+// memory before they can run. Once IC IVAU has retired on one CPU,
 // every other CPU runs the new instructions from its next block boundary
 // on, that is within 64 instructions (or at once if it is not in kw_run),
 // without an ISB of its own; that is stronger than the architecture asks
@@ -197,8 +258,41 @@ pub fn epochInit(cpu: *Cpu) void {
     cpu.priv.a64.epoch_ptr = @intFromPtr(&code_epoch.v);
 }
 
-/// Retire everything if another CPU invalidated code since this one last
-/// looked; true if it did.
+// One atomic word ties the physical page number to a particular change.
+// Writers reserve a ticket first. A reader racing publication, a missing
+// translation, and a delayed reader overtaken by writers all fall back to
+// retireAll. Never match a truncated ticket after its representable range.
+// The epoch polled by translated code and its memory layout stay unchanged.
+const page_bits = 24;
+const last_ticket = std.math.maxInt(u64) >> page_bits;
+const log_len = 64;
+var changes: [log_len]u64 align(128) = @splat(0);
+
+fn recordPage(cpu: *Cpu, ticket: u64, host: ?u64) void {
+    if (ticket == 0 or ticket > last_ticket) return;
+    const phys = (host orelse return) -% cpu.phys_base;
+    if (phys & page_mask != 0 or phys >> (12 + page_bits) != 0) return;
+    const entry = (ticket << page_bits) | (phys >> 12);
+    @atomicStore(u64, &changes[ticket % log_len], entry, .release);
+}
+
+fn catchPages(cpu: *Cpu, from: u64, to: u64) bool {
+    if (to <= from or to > last_ticket or to - from > log_len) return false;
+    var seq = from;
+    var previous: ?u64 = null;
+    while (seq < to) {
+        seq += 1;
+        const entry = @atomicLoad(u64, &changes[seq % log_len], .acquire);
+        if (entry >> page_bits != seq) return false;
+        const page = cpu.phys_base +% ((entry & ((1 << page_bits) - 1)) << 12);
+        // No guest instructions or changes to local mappings between records.
+        if (previous != page) cpu.retireCodePage(page);
+        previous = page;
+    }
+    return true;
+}
+
+/// Process every remote change or fall back to invalidating all code.
 inline fn epochCheck(cpu: *Cpu) bool {
     if (!multi_cpu) return false;
     const e = epochNow();
@@ -207,8 +301,9 @@ inline fn epochCheck(cpu: *Cpu) bool {
     return true;
 }
 noinline fn epochCatchUp(cpu: *Cpu, e: u64) void {
+    const old = cpu.priv.a64.seen_epoch;
     cpu.priv.a64.seen_epoch = e;
-    cpu.retireAll();
+    if (!catchPages(cpu, old, e)) cpu.retireAll();
 }
 
 /// No interrupt pending and no code changed by another CPU (the poll at a
@@ -220,12 +315,13 @@ pub inline fn quiet(cpu: *Cpu) bool {
 
 /// IC IVAU of `va` (branch.icIvau, the reference and `generic` ops alike).
 pub fn icIvau(cpu: *Cpu, va: u64) void {
+    const host = cpu.icInvalidate(va);
     if (multi_cpu) {
         const old = @atomicRmw(u64, &code_epoch.v, .Add, 1, .seq_cst);
+        recordPage(cpu, old +% 1, host);
         // This CPU is current if it was before: it invalidates here.
         if (old == cpu.priv.a64.seen_epoch) cpu.priv.a64.seen_epoch = old +% 1;
     }
-    cpu.icInvalidate(va);
 }
 
 // ---- run -----------------------------------------------------------------------
@@ -302,9 +398,13 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     // from which block, for jit.C.countNext.
     var xk: u32 = 0;
     var xb: *const Block = undefined;
+    // Forward the next block address across the interrupt and epoch polls.
+    // The architectural PC remains visible at every exit.
+    var cursor = regs.pc;
     while (true) {
+        if (c.smp) std.debug.assert(cursor == regs.pc);
         if (left == 0) return stopEvent(cpu, .budget, .budget, 0);
-        const b = cpu.lookupIn(Blocks, regs.pc) catch |e| return switch (e) {
+        const b = cpu.lookupIn(Blocks, if (c.smp) cursor else regs.pc) catch |e| return switch (e) {
             error.Misaligned => event(cpu, .misaligned, 0, regs.pc, 0),
             error.PageFault => event(cpu, .fault, cpu.priv.fault_access, cpu.priv.fault_addr, 0),
         };
@@ -316,6 +416,11 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
             if (jit.C.noteExit(cpu, xs, b)) continue;
         }
         if (b.ninsn > left) {
+            // A single step can also retire a counter read and continue
+            // from inside the trap case. Cover both continuations.
+            defer if (c.smp) {
+                cursor = regs.pc;
+            };
             // Single-step: the budget ends inside this block.
             kwemu.count(cpu, "single_steps", 1);
             const e = decode.step(s) catch {
@@ -343,7 +448,8 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         }
         kwemu.count(cpu, "blocks", 1);
         kwemu.count(cpu, "block_insns", b.ninsn);
-        left -= b.ninsn;
+        const charged = b.ninsn;
+        left -= charged;
         var blk = b;
         var first: [*]const Op = arena + cpu.opIndex(blk.op);
         var o = first;
@@ -353,10 +459,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         if (jc.enabled) {
             const go = jit.C.ready(cpu, blk, shift);
             if (go == .again) {
-                // It compiled, and a flush came during the compile: blk may
-                // be gone. Nothing of it ran; take it back and look it up
-                // again (jitcore.zig, windowClose).
-                left += blk.ninsn;
+                // A flush or a shorter compiled path requires a fresh
+                // lookup. No instruction has run, so refund the original
+                // size even if the block now ends at an earlier branch.
+                left += charged;
                 continue;
             }
             if (go == .compiled) {
@@ -387,6 +493,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                         left += blk.ninsn - (code - jc.code_side + 1);
                     }
                     left_region = true;
+                    if (c.smp) cursor = regs.pc;
                     if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .compiled, blk.pc);
                     _ = epochCheck(cpu);
                     continue;
@@ -402,21 +509,25 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                     if (first[code].h == .generic) ax(cpu, Ax.hb_class + genClass(first[code].aux()), 1);
                 }
             } else if (blk.jx.st != jc.never) {
-                cap = @min(left, blk.jx.st);
+                if (!c.smp) cap = @min(left, blk.jx.st);
                 if (kwemu.stats_on) axReason(cpu, Ax.countdown);
             }
         }
         x[ops.zr] = 0; // XZR while the ops run (compiled code left pc there)
         // Self-loop passes that fit `cap` run inside runOps.
-        const r = opexec.runOps(o, x, cpu, blk.end_pc, blk.pc, blk.ninsn, cap);
-        const passes = cap - r.left;
+        const r = opexec.runOps(o, x, cpu, blk, cap);
+        const passes = r.extra;
         left -= passes;
         if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
         if (r.next == .done or r.next == .side) {
+            if (c.smp) {
+                cursor = r.target;
+                regs.pc = r.target;
+            }
             if (path_engine.learns and blk.jx.st -% 1 < jc.compiled - 1 and blk.op != kwemu.op_gone) {
                 const side = if (r.next == .side) (@intFromPtr(r.op) - @intFromPtr(first)) / @sizeOf(Op) + 1 else 0;
-                blk.jx.hits = path_engine.observe(blk.jx.hits, regs.pc, side);
+                blk.jx.hits = path_engine.observe(blk.jx.hits, if (c.smp) r.target else regs.pc, side);
             }
             if (r.next == .side) {
                 // Side exit after k + 1 instructions: refund the rest.
@@ -458,6 +569,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
             },
         }
         if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .decoded, blk.pc);
+        if (c.smp) cursor = regs.pc;
         _ = epochCheck(cpu);
     }
 }

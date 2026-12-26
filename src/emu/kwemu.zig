@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //! kwemu: the guest CPU emulator as a freestanding library implementing
-//! include/kw_emu.h. No allocator and no global mutable state: everything
-//! lives in the caller's `struct kw_cpu` (KW_CPU_SIZE bytes) and
-//! `struct kw_regs`.
+//! include/kw_emu.h. Per-CPU state lives in the caller's `struct kw_cpu`
+//! (KW_CPU_SIZE bytes) and `struct kw_regs`. Shared instruction-cache
+//! notifications are described in a64/tier.zig.
 //!
 //! MMU: walks Sv48-layout page tables straight out of linear memory
 //! (`phys_base + pa`), like hardware, and caches successful translations in
@@ -35,8 +35,9 @@ pub const Event = extern struct {
 const page_shift = 12;
 const page_size: u64 = 1 << page_shift;
 const page_mask: u64 = page_size - 1;
-/// Exec TLB sets.
-const tlb_bits = 8;
+/// Each set caches two instruction translations. The active-set bitmap
+/// lets a context switch clear only the sets filled since the last flush.
+const tlb_bits = 10;
 const tlb_n = 1 << tlb_bits;
 /// Data TLB entries (read and write each). The JIT derives its index mask
 /// from the array length.
@@ -145,7 +146,27 @@ const nblocks = block_ways * nsets;
 // KW_CPU_SIZE, table layout, alignment, and every JIT field offset intact.
 pub const learn_exit = @import("kwemu_options").learn_exit;
 const hint_bytes = if (learn_exit) 256 * 1024 else 0;
-const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
+// Exchange a whole number of 16-byte arena slots for the larger table
+// and its fill bitmap. The CPU size and JIT state offset stay fixed.
+const XSets = [tlb_n / 64]u64;
+const exec_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XSets)) / @sizeOf(Slot);
+// A second pass through the nursery can keep blocks in the untouched
+// suffix alive. Each first-pass allocation records its table owner and
+// length, even when that owner has since been replaced or tenured.
+// One full reset every two passes bounds the lifetime of code marks.
+// Too many short blocks fall back to the original full reset.
+const window_limit = 32768;
+const Window = if (predecode) extern struct {
+    n: u32,
+    cursor: u32,
+    released: u32,
+    second: u32,
+    spans: [window_limit]extern struct { owner: u16, len: u16 },
+} else extern struct {};
+comptime {
+    std.debug.assert(@sizeOf(Window) % @sizeOf(Slot) == 0 and nblocks <= 65536);
+}
+const nops = 448 * 1024 - @sizeOf(Window) / @sizeOf(Slot) - exec_extra_ops - dtlb_extra_ops - xfer_extra_ops - hint_bytes / @sizeOf(Slot);
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -196,9 +217,20 @@ pub const Block = extern struct {
     end_pc: u64,
     op: u32,
     /// Ops (incl. a trailing `goto` when the block does not end in a jump).
-    n: u16,
+    n: u8,
+    /// Previous one-based side exit while the nursery copy is gone.
+    /// Bit 7 permits a stable forward edge to continue at the target.
+    exit_hint: u8 = 0,
     /// Guest instructions.
-    ninsn: u16,
+    ninsn: u8,
+    /// Set when decoding a new grouped interpreter stream. The compiler
+    /// restores its original tags on the first scan of this nursery copy.
+    layout: packed struct(u8) {
+        planned: bool = false,
+        // Number of consecutive instruction words through the first
+        // folded edge, or the whole block if it is straight-line.
+        span: u7 = 0,
+    } = .{},
     /// 64-byte chunks of the page the block's instructions occupy.
     mask: u64,
     /// JIT tier (-Dkwemu-jit): compile countdown / compiled slot (see
@@ -365,11 +397,13 @@ const Priv = extern struct {
     dlog: DLog,
     wrmap: WRmap,
     tlb_x: [2 * tlb_n]XTlb,
+    active_x: XSets,
     marks: [nmarks]Mark,
     blocks: [nblocks]Block,
     /// Per set: the way the next new block replaces.
     victim: [nsets]u8,
     ops: [nops]Slot,
+    window: Window,
     stop_hint: [hint_bytes]u8,
     /// The bytes of a compiled load that crossed a page end (`jitLoadSplit`).
     split: [jc.split_max / 8]u64,
@@ -445,9 +479,18 @@ pub const Cpu = extern struct {
         }
         d.n = 0;
         const x: [*]volatile XTlb = &self.priv.tlb_x;
-        for (0..2 * tlb_n) |i| {
-            x[i].tag = invalid_tag;
-            x[i].gen = 0;
+        // Mark a set on every fill. A range flush may leave a redundant
+        // bit, but only a full flush clears bits, after clearing both ways.
+        for (&self.priv.active_x, 0..) |*word, n| {
+            var bits = word.*;
+            while (bits != 0) : (bits &= bits - 1) {
+                const first = 2 * (64 * n + @ctz(bits));
+                inline for (0..2) |way| {
+                    x[first + way].tag = invalid_tag;
+                    x[first + way].gen = 0;
+                }
+            }
+            word.* = 0;
         }
         if (jc.enabled) jc.clearXfer(self);
         if (rmap_check) self.rmapCheck();
@@ -494,6 +537,20 @@ pub const Cpu = extern struct {
         if (jc.enabled) jc.clearXfer(self);
     }
 
+    /// The same physical code page can have multiple virtual aliases.
+    /// The code marks cover every executable generation that can still run.
+    pub fn retireCodePage(self: *Cpu, page: u64) void {
+        if (!self.isMarked(page)) return;
+        var hit = false;
+        for (&self.priv.tlb_x) |*e| {
+            if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
+                e.gen = self.newGen();
+                hit = true;
+            }
+        }
+        if (hit and jc.enabled) jc.clearXfer(self);
+    }
+
     /// A64 IC IVAU (by VA, to the point of unification; the I-cache is PIPT
     /// as CTR_EL0 says): retire the generations of every exec mapping of
     /// the physical page that holds `va`, and end the running block
@@ -502,7 +559,7 @@ pub const Cpu = extern struct {
     /// two exec-TLB ways of va's own page. No permission check and no fault
     /// (an unmapped va has no decoded code that could still be trusted: its
     /// unmap was flushed).
-    pub fn icInvalidate(self: *Cpu, va: u64) void {
+    pub fn icInvalidate(self: *Cpu, va: u64) ?u64 {
         gx(self, Gx.ic_inval, 1);
         const vpn = va >> page_shift;
         var xhit = false;
@@ -512,16 +569,11 @@ pub const Cpu = extern struct {
                 xhit = true;
             }
         }
-        if (self.hostPageOf(va)) |page| {
-            if (self.isMarked(page)) {
-                xhit = true;
-                for (&self.priv.tlb_x) |*e| {
-                    if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) e.gen = self.newGen();
-                }
-            }
-        }
+        const host = self.hostPageOf(va);
+        if (host) |page| self.retireCodePage(page);
         if (xhit and jc.enabled) jc.clearXfer(self);
         self.priv.smc = 1;
+        return host;
     }
 
     /// Host address of the page mapped at `va` (any permission), without a
@@ -632,6 +684,7 @@ pub const Cpu = extern struct {
             },
             .exec => {
                 const x = self.priv.tlb_x[2 * i ..][0..2];
+                self.priv.active_x[i / 64] |= @as(u64, 1) << @intCast(i % 64);
                 if (x[0].tag != invalid_tag) x[1] = x[0];
                 x[0] = .{ .tag = vpn, .add = add, .gen = self.newGen() };
             },
@@ -910,6 +963,10 @@ pub const Cpu = extern struct {
         }
         self.clearMarks();
         self.priv.ops_used = 0;
+        if (predecode) {
+            self.priv.window.n = 0;
+            self.priv.window.second = 0;
+        }
         self.priv.ten_head = self.priv.nursery;
         self.priv.ten_tail = self.priv.nursery;
     }
@@ -920,6 +977,49 @@ pub const Cpu = extern struct {
             ms[i].key = 0;
             ms[i].mask = 0;
         }
+    }
+
+    /// Keep code marks and countdowns of still-live blocks. Before
+    /// writing any slots, retire every old allocation that might overlap
+    /// the decoder's largest possible output, including its raw words.
+    inline fn makeRoom(self: *Cpu, comptime need: u64) void {
+        const w = &self.priv.window;
+        if (self.priv.ops_used + need > self.priv.nursery) {
+            if (w.second != 0 or w.n == 0 or w.n > window_limit) {
+                self.resetNursery();
+                return;
+            }
+            w.second = 1;
+            w.cursor = 0;
+            w.released = 0;
+            self.priv.ops_used = 0;
+        }
+        if (w.second == 0) return;
+        const end = self.priv.ops_used + need;
+        while (w.released < end and w.cursor < w.n) {
+            const span = w.spans[w.cursor];
+            const old = &self.priv.blocks[span.owner];
+            // If evicted, the owner can now name an unrelated block.
+            // A compiled copy has already moved into the tenured ring.
+            if (old.op == w.released and old.pc != std.math.maxInt(u64)) {
+                std.debug.assert(old.jx.st < jc.compiled);
+                old.exit_hint = a64_tier.exitHint(old.ninsn, old.jx.hits);
+                old.op = op_gone;
+                old.tgen = no_tgen;
+                old.jx.hits = 0;
+            }
+            w.released += span.len;
+            w.cursor += 1;
+        }
+    }
+
+    inline fn recordSpan(self: *Cpu, owner: usize, start: u64) void {
+        const w = &self.priv.window;
+        if (w.second != 0 or w.n > window_limit) return;
+        if (w.n < window_limit) {
+            w.spans[w.n] = .{ .owner = @intCast(owner), .len = @intCast(self.priv.ops_used - start) };
+        }
+        w.n += 1;
     }
 
     /// The nursery is full: discard the ops of every block decoded there.
@@ -952,7 +1052,10 @@ pub const Cpu = extern struct {
             }
             if (bs[i].op < self.priv.nursery) {
                 if (jc.enabled) std.debug.assert(bs[i].jx.st < jc.compiled);
-                if (predecode) bs[i].jx.hits = bs[i].op + 1;
+                if (predecode) {
+                    bs[i].exit_hint = a64_tier.exitHint(bs[i].ninsn, bs[i].jx.hits);
+                    bs[i].jx.hits = bs[i].op + 1;
+                }
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
             } else if (bs[i].tgen != 0 and bs[i].tgen == self.execGen(bs[i].pc)) {
@@ -967,6 +1070,10 @@ pub const Cpu = extern struct {
         if (rmap_check) self.rmapCheck();
         if (jc.enabled) jc.clearXfer(self);
         self.priv.ops_used = 0;
+        if (predecode) {
+            self.priv.window.n = 0;
+            self.priv.window.second = 0;
+        }
     }
 
     /// Free every compiled module and discard the ops of every block copied
@@ -1229,7 +1336,10 @@ pub const Cpu = extern struct {
             break :blk w;
         };
         const b = &self.priv.blocks[set + way];
-        if (self.priv.ops_used + D.max_slots > self.priv.nursery) self.resetNursery();
+        if (predecode) {
+            self.makeRoom(D.max_slots);
+        } else if (self.priv.ops_used + D.max_slots > self.priv.nursery) self.resetNursery();
+        const start = self.priv.ops_used;
         // The same pc and host decoded again (after a reset discarded its
         // ops, or with new contents): it goes on counting towards the
         // compile threshold.
@@ -1237,12 +1347,18 @@ pub const Cpu = extern struct {
         if (stats_on) a64_tier.axDecode(self, b, pc, host);
         if (stats_on and heat == jc.never) a64_tier.axLost(self, b, false);
         if (jc.enabled) jc.drop(self, b); // its code belongs to the old contents
-        if (predecode and b.pc == pc and self.restoreNursery(D, b, host)) {
+        // Only the first pass may restore offsets saved by a full reset.
+        // On the second pass those addresses may already have been reused.
+        if (predecode and self.priv.window.second == 0 and b.pc == pc and self.restoreNursery(D, b, host)) {
             count(self, "revalidated", 1);
         } else {
             count(self, "decoded", 1);
-            D.decode(self, b, pc, host);
+            if (predecode and @hasDecl(D, "decodeWithHint")) {
+                const end = if (b.pc == pc and b.host == host and b.op == op_gone) b.exit_hint else 0;
+                D.decodeWithHint(self, b, pc, host, end);
+            } else D.decode(self, b, pc, host);
         }
+        if (predecode) self.recordSpan(set + way, start);
         b.tgen = gen;
         b.jx = if (jc.enabled) jc.newBlock(self) else .{};
         if (jc.enabled and heat != jc.never) b.jx.st = heat;
@@ -1268,6 +1384,7 @@ pub const Cpu = extern struct {
             for (0..slots) |i| arena[start + i] = arena[old + i];
         }
         b.op = @intCast(start);
+        b.exit_hint = 0;
         self.priv.ops_used = start + slots;
         return true;
     }
@@ -1317,6 +1434,9 @@ pub fn cpuInit(cpu: *Cpu) void {
     cpu.priv.gen = 1;
     cpu.priv.nursery = nops - ten_default;
     cpu.priv.ten_mask = ten_default - 1;
+    // The all-zero initial tags could be mistaken for virtual page zero.
+    const active: [*]volatile u64 = &cpu.priv.active_x;
+    for (0..cpu.priv.active_x.len) |i| active[i] = std.math.maxInt(u64);
     cpu.priv.dlog.n = dlog_len + 1; // every entry may hold anything
     cpu.flushAll();
     cpu.resetCache();

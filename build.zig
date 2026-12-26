@@ -43,6 +43,9 @@ pub fn build(b: *std.Build) void {
     // tests build a JIT-enabled harness and unit-test module regardless.
     const jit = b.option(bool, "kwemu-jit", "kwemu: wasm JIT tier, needs the unkernel.kw_host_jit_* host imports (default: false)") orelse false;
     const jit_threshold = b.option(u32, "kwemu-jit-threshold", "kwemu: retired instructions in a block before it is compiled (default: 131072)") orelse 1 << 17;
+    const optimize_a64 = b.option(bool, "unoarm-optimize", "Optimize A64 integer runs before emitting Wasm") orelse true;
+    const compact_a64 = b.option(bool, "unoarm-compact", "Use compact Wasm selection in the optimizing compiler") orelse false;
+    if (compact_a64 and !optimize_a64) @panic("compact selection requires -Dunoarm-optimize=true");
     const jit_targets = b.option(u32, "kwemu-jit-targets", "kwemu: max inline JIT targets per indirect branch (default 16)") orelse 16;
     if (jit_targets > 16) @panic("kwemu-jit-targets must be 0..16");
     const path_engine = b.option(PathEngine, "kwemu-path", "ARM64 path compiler (off, direct, structured)") orelse .off;
@@ -55,6 +58,7 @@ pub fn build(b: *std.Build) void {
     const predecode = b.option(bool, "kwemu-predecode", "kwemu: revalidate A64 remaps and reuse intact ops from the previous nursery (JIT builds)") orelse false;
     const interactive = b.option(bool, "kwemu-interactive", "kwemu: allow the host to accelerate JIT admission during interaction") orelse false;
     const runs = b.option(bool, "kwemu-runs", "kwemu: interpret A64 paired load, paired store and move runs with one dispatch") orelse false;
+    const pairs = b.option(bool, "unoarm-pairs", "Cache short A64 instruction groups before JIT compilation") orelse true;
     const fuse = b.option(bool, "kwemu-fuse", "kwemu: dispatch a consecutive A64 flag operation and conditional side exit together") orelse false;
     const jit_region = b.option(u32, "kwemu-jit-region", "kwemu: limit blocks per JIT region (1..16, default 16)") orelse 16;
     if (jit_region == 0 or jit_region > 16) @panic("kwemu-jit-region must be 1..16");
@@ -77,8 +81,8 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -243,6 +247,24 @@ pub fn build(b: *std.Build) void {
     unit_a64_wasm.entry = .disabled;
     unit_a64_wasm.rdynamic = true;
     unit_a64_wasm.export_table = true;
+    // A quick compiler loop for contributors. The full suite above also
+    // selects these tests and runs them under all JIT host configurations.
+    const compiler_tests = b.addTest(.{
+        .name = "unoarm-compiler-tests",
+        .root_module = unit_a64_wasm.root_module,
+        .test_runner = .{ .path = b.path("src/test_runner_wasm.zig"), .mode = .simple },
+        .filters = &.{ "a64 jit optimizing compiler", "a64 jit path:", "a64 tier: decoded" },
+    });
+    compiler_tests.entry = .disabled;
+    compiler_tests.rdynamic = true;
+    compiler_tests.export_table = true;
+    const compiler_run = b.addSystemCommand(&.{"node"});
+    compiler_run.addFileArg(b.path("test/kwemu-unit-wasm.mjs"));
+    compiler_run.addFileArg(compiler_tests.getEmittedBin());
+    compiler_run.addArgs(&.{ "--name", "unoarm-compiler" });
+    compiler_run.has_side_effects = true;
+    b.step("test-compiler", "Run A64 integer compiler and path tests in Wasm").dependOn(&compiler_run.step);
+
     const unit_a64_wasm_run = b.addSystemCommand(&.{"node"});
     unit_a64_wasm_run.addFileArg(b.path("test/kwemu-unit-wasm.mjs"));
     unit_a64_wasm_run.addFileArg(unit_a64_wasm.getEmittedBin());
@@ -298,7 +320,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -312,12 +334,15 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "path_selective", path_selective);
     o.addOption(bool, "learn_exit", learn_exit);
     o.addOption(bool, "predecode", predecode);
+    o.addOption(bool, "pairs", pairs);
     o.addOption(bool, "fuse", fuse);
     o.addOption(bool, "runs", runs);
     o.addOption(bool, "interactive", interactive);
     o.addOption(u32, "jit_region", jit_region);
     o.addOption(bool, "jit_dense", jit_dense);
     o.addOption(bool, "jit_narrow", jit_narrow);
+    o.addOption(bool, "compact_a64", compact_a64);
+    o.addOption(bool, "optimize_a64", optimize_a64);
     o.addOption(u32, "jit_targets", jit_targets);
     o.addOption(u32, "jit_grow", jit_grow);
     o.addOption(u32, "jit_chain_grow_shift", jit_chain_grow_shift);

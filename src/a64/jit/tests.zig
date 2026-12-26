@@ -1380,3 +1380,289 @@ test "a64 jit: scalar FP chains from loads through arithmetic and FMA to stores 
     }
     if (jc.enabled) try t.expect(jitStats(&ms[0]).compiles >= 1);
 }
+
+test "a64 jit path: register dispatch across eight cases, short budgets and an unknown target" {
+    if (!@import("../../emu/path.zig").learns) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        // Eight distinct cases. Each writes the next address to x11 and
+        // branches back to the same BR x11. Vary x0 to detect wrong edges.
+        var page = [_]u32{0} ** 514;
+        for (0..8) |i| {
+            const pc = 0x10100 + 16 * i;
+            const next: u32 = @intCast(0x100 + 16 * ((i + 3) % 8));
+            const delta: u32 = @intCast(i + 1);
+            page[64 + 4 * i] = 0x9100_0000 | (delta << 10);
+            page[65 + 4 * i] = 0x9100_018b | (next << 10);
+            page[66 + 4 * i] = b(pc + 8, 0x10000);
+        }
+        page[512] = 0x9101_0000;
+        page[513] = svc;
+        page[0] = 0xd61f_0160;
+        m.code(0x10000, &page);
+        m.regs.x[11] = 0x10100;
+        m.regs.x[12] = 0x10000;
+        if (jc.enabled) m.cpu.priv.jit.threshold = 2048;
+    }
+    for (0..65) |i| {
+        if (i == 64) for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[11] = 0x10800;
+        };
+        const budget: u64 = if (i == 0) 65536 else i % 17 + 1;
+        const actual = ms[0].run(budget);
+        try t.expectEqual(ms[1].runRef(budget), actual);
+        if (i == 64) try t.expectEqual(@as(u32, mach.EV_SYSCALL), actual);
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled and ms[0].cpu.priv.jit.threshold != jc.never) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), ms[0].cpu.priv.jit.fails);
+    }
+}
+
+test "a64 jit optimizing compiler: aliases, W truncation, stack forwarding and precise exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    // The first window crosses the 12-op capacity. The following windows
+    // are separated by a flag update and a load from an unmapped address.
+    const words = [_]u32{
+        0xd282_4680, 0xf2aa_cf00, 0xf2d5_79a0, 0xf2ff_ffe0, // constant x0
+        0x8b00_0022, 0x8b00_0023, 0x8b02_0042, // duplicate, then x2+x2
+        0x9100_0421, 0x8b00_0024, 0x1100_0084, // invalidates duplicate, narrow in place
+        0xd100_43ff, 0x9100_03e5, 0x9100_43ff, // SP roundtrip
+        0xf100_009f, 0xca03_0066, 0x9100_04c6, // cmp, eor, add
+        0xd51b_d046, 0xd53b_d049, 0x9100_0529, // MSR/MRS TPIDR_EL0, add
+        0xf940_0168, 0x9100_0463, 0x9100_0463,
+        svc,
+    };
+    for (&ms) |*m| {
+        m.code(0x10000, &words);
+        m.regs.sp = 0x30000;
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..words.len + 2) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[1] = ~@as(u64, 0) - i;
+        }
+        const budget = if (i == 0) 100 else i;
+        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 jit optimizing compiler: 64 mixed-width integer programs against runRef" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    var words: [1024]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x219f_012d_b79a_5ae2);
+    const rand = prng.random();
+    for (&words, 0..) |*w, i| {
+        const d: u32 = rand.int(u3);
+        const n: u32 = rand.int(u3);
+        const r: u32 = rand.int(u3);
+        const sf = rand.int(u32) & 0x8000_0000;
+        const imm: u32 = rand.int(u16);
+        const regs = d | (n << 5) | (r << 16);
+        w.* = if (i % 16 == 15) svc else sf | switch (rand.int(u3)) {
+            0 => 0x5280_0000 | (imm << 5) | d,
+            1 => 0x72a0_0000 | (imm << 5) | d,
+            2 => 0x1100_0000 | ((imm & 4095) << 10) | (n << 5) | d,
+            3 => 0x0b00_0000 | regs,
+            4 => 0x4b00_0000 | regs,
+            5 => 0x4a00_0000 | regs,
+            6 => 0x2a00_0000 | regs,
+            7 => 0x0a00_0000 | regs,
+        };
+    }
+    for (&ms) |*m| {
+        m.code(0x10000, &words);
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..128) |i| {
+        for (0..8) |r| {
+            const x = rand.int(u64);
+            for (&ms) |*m| m.regs.x[r] = x;
+        }
+        for (&ms) |*m| m.regs.pc = 0x10000 + (i % 64) * 64;
+        try t.expectEqual(ms[1].runRef(64), ms[0].run(64));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries >= 64);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 jit optimizing compiler: shared BR, BLR and RET targets, budget and distant aliases" {
+    if (!@import("../../emu/path.zig").learns) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const start = 0x10000;
+    const distant = 0x1_0001_0000;
+    for (&ms) |*m| {
+        // Four indirect sites. Reuse the same low 32 bits for the distant
+        // target. A truncated PC match would loop instead of taking the SVC.
+        m.code(distant, &.{ 0x9101_0000, svc });
+        m.code(start, &.{
+            0x9100_0400, 0x9100_0401, 0xd61f_0160, // A -> BR x11
+            0x9100_0800, 0x9100_0402, 0xd63f_0180, // B -> BLR x12
+            0x9100_1000, 0x9100_0403, 0xd61f_01a0, // C -> BR x13
+            0x9100_2000, 0x9100_0404, 0xd65f_01c0, // D -> RET x14
+        });
+        if (jc.enabled) m.cpu.priv.jit.threshold = 768;
+    }
+    for (0..96) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = start + (i % 4) * 12;
+            m.regs.x[11] = start + (if (i < 32) @as(u64, 12) else 24);
+            m.regs.x[12] = start + 24;
+            m.regs.x[13] = if (i < 64) start + 36 else distant;
+            m.regs.x[14] = start;
+        }
+        const budget: u64 = if (i == 0) 30001 else 50 + i;
+        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 jit optimizing compiler: mixed-width immediate chains and repeated operand" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        m.code(0x10000, &.{
+            0x9100_0420, 0x9100_0800, 0x1100_1000, // x0=x1+1+2, w0+=4
+            0xd100_0400, 0xd100_0800, // x0-=3, retain the W truncation above
+            0x9100_1002, 0x9100_0842, 0x8b02_0042, // x2=(x0+4+2)*2
+            0x9100_0443, 0x9100_0483, // overwrite with a different source
+            0x9100_0463, 0x9100_0463,
+            svc,
+        });
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..32) |i| {
+        for (&ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[1] = 0xffff_ffff_ffff_fff0 +% @as(u64, i);
+            m.regs.x[4] = 0x1_0000_0000 + i;
+        }
+        try t.expectEqual(ms[1].runRef(64), ms[0].run(64));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+    }
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).entries > 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "a64 jit optimizing compiler: subtract flags on both widths, conditional arms and exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const vals = [_]u64{ 0, 1, 7, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, ~@as(u64, 0) };
+    // CMP, SUBS, CCMP EQ with a default of 5, and shifted immediate.
+    const insns = [_]u32{ 0xeb02_001f, 0x6b02_001f, 0xeb02_0004, 0x6b02_0004, 0xfa42_0005, 0x7a42_0005, 0xf140_1c1f, 0x7140_1c1f };
+    for (&ms) |*m| {
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (insns, 0..) |op, i| {
+        const pc = 0x10000 + i * 4096;
+        for (&ms) |*m| m.code(pc, &.{ op, svc });
+        for (vals) |left| for (vals) |right| {
+            for ([_]u32{ 0, 0x40000000 }) |nzcv| {
+                for (&ms) |*m| {
+                    m.regs = .{};
+                    m.regs.pc = pc;
+                    m.regs.x[0] = left;
+                    m.regs.x[2] = right;
+                    m.regs.nzcv = nzcv;
+                    m.cpu.icount = 0;
+                }
+                try t.expectEqual(ms[1].runRef(8), ms[0].run(8));
+                try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+            }
+        };
+        if (jc.enabled) {
+            const compiled_block = try ms[0].cpu.lookupIn(tier.Blocks, pc);
+            try t.expect(compiled_block.jx.st >= jc.compiled);
+            try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+        }
+    }
+}
+
+test "a64 jit optimizing compiler: region growth scale for every module length" {
+    for (0..jc.buf_size + 1) |n| {
+        const expected = @max(1, n / 1024 + @as(usize, @intFromBool(n % 1024 >= 512)));
+        try t.expectEqual(@as(u8, @intCast(expected)), jc.growthUnits(n));
+    }
+}
+
+test "a64 jit optimizing compiler: resume at every member across chained region exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const fast = &ms[0];
+    const ref = &ms[1];
+    // Choose distinct increments so starting at a wrong member is visible
+    // even if the exit lands at the expected PC after a full circuit.
+    const count = 8;
+    for (&ms) |*m| {
+        for (0..count) |i| {
+            const pc: u64 = 0x10000 + i * 0x1000;
+            const dest: u64 = 0x10000 + ((i + 1) % count) * 0x1000;
+            const add: u32 = 0x9100_0000 | (@as(u32, @intCast(i + 1)) << 10);
+            m.code(pc, &.{ add, b(pc + 4, dest) });
+        }
+        m.regs.pc = 0x10000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 2;
+            m.cpu.priv.jit.grow_threshold = 1;
+        }
+    }
+    try t.expectEqual(@as(u32, mach.EV_BUDGET), fast.run(20000));
+    for (0..count) |from| {
+        if (from == count / 2) fast.cpu.flushAll();
+        for (1..38) |limit| {
+            for (&ms) |*m| {
+                m.regs.pc = 0x10000 + from * 0x1000;
+                m.regs.x[0] = 123;
+                m.cpu.icount = 0;
+            }
+            const result = fast.run(limit);
+            try t.expectEqual(ref.runRef(limit), result);
+            try t.expectEqual(ref.cpu.icount, fast.cpu.icount);
+            try t.expectEqual(ref.cpu.budget, fast.cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&fast.regs));
+            if (jc.enabled and limit % 2 == 0) {
+                const last = jc.lastBlock(fast.cpu);
+                try t.expectEqual(@as(u64, 0x10000 + ((from + limit / 2 - 1) % count) * 0x1000), last.pc);
+                // A region may execute a guest member whose home slot
+                // belongs to a different region. Check the actual owner
+                // list of the module that returned to the tier loop.
+                const slot = jc.lastSlot(fast.cpu);
+                try t.expect(slot < jc.npool);
+                const state = &fast.cpu.priv.jit;
+                try t.expect(state.owner[slot] != 0);
+                const found = for (state.members[slot]) |index| {
+                    if (index == 0) break false;
+                    if (&fast.cpu.priv.blocks[index - 1] == last) break true;
+                } else false;
+                try t.expect(found);
+            }
+        }
+    }
+}
