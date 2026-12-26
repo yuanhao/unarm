@@ -170,29 +170,31 @@ pub fn usage(o: Op) Use {
     };
 }
 
-/// Keep the original instruction indices for precise exits and budget refunds.
-/// Only a fault-free run with no side exit may be scheduled as a unit.
+/// Enter integer code with no pending vector operation or stale local.
+pub fn prepareRegisters(e: *Emit) void {
+    vec.flush(e);
+    if (e.x.stale) {
+        reload(e);
+        e.x.stale = false;
+    }
+}
+
+/// Each compiled interval has only sequential PCs before its final op.
+/// A followed conditional exit can skip bytes even on the continuing path.
 pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
-    const opt = @import("optimizer.zig");
+    const pipeline = @import("../compiler/pipeline.zig");
     var pc = b.pc;
     var k: usize = 0;
     while (k < all.len) {
-        const n = opt.window(all[k..]);
-        if (n >= 2) {
-            vec.flush(e);
-            if (e.x.stale) {
-                reload(e);
-                e.x.stale = false;
-            }
-            opt.compile(e, all[k..][0..n]);
-            k += n;
-            pc +%= n * 4;
+        const n = pipeline.compile(e, all[k..], .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop });
+        if (n == 0) {
+            emitOp(e, all[k], k, pc, b, self_loop);
         } else {
-            const o = all[k];
-            emitOp(e, o, k, pc, b, self_loop);
-            pc = nextPc(o, pc);
-            k += 1;
+            k += n - 1;
+            pc +%= (n - 1) * 4;
         }
+        pc = nextPc(all[k], pc);
+        k += 1;
     }
     return pc;
 }

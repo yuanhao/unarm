@@ -1605,6 +1605,65 @@ test "a64 jit optimizing compiler: subtract flags on both widths, conditional ar
     }
 }
 
+test "a64 jit optimizing compiler: folded operands, aliased flag writes and conditional side exits" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const pc = 0x10000;
+    const inputs = [_]u64{ 0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, ~@as(u64, 0) };
+    const dynamic = 0xca03_0480; // EOR x0, x4, x3, LSL #1
+    for ([_]u32{ 0, 0x8000_0000 }) |sf| {
+        // MOVN/MOVZ with bit 15 in the highest halfword of W0 or X0.
+        const top: u32 = if (sf == 0) 0x0030_0000 else 0x0070_0000;
+        const max_signed = 0x1280_0000 | top;
+        const min_signed = 0x5280_0000 | top;
+        const cases = [_]struct { op: u32, cond: u4, literal: u32 }{
+            .{ .op = 0x3100_0400, .cond = 6, .literal = max_signed }, // ADDS r0,r0,#1, VS
+            .{ .op = 0x3100_041f, .cond = 2, .literal = 0x1280_0000 }, // CMN r0,#1, CS
+            .{ .op = 0x7100_0400, .cond = 3, .literal = 0x5280_0000 }, // SUBS r0,r0,#1, CC
+            .{ .op = 0x7100_041f, .cond = 0, .literal = 0x5280_0020 }, // CMP r0,#1, EQ
+            .{ .op = 0x2b02_0002, .cond = 2, .literal = 0x1280_0000 }, // ADDS r2,r0,r2, CS
+            .{ .op = 0x2b02_001f, .cond = 6, .literal = max_signed }, // CMN r0,r2, VS
+            .{ .op = 0x6b02_0000, .cond = 6, .literal = min_signed }, // SUBS r0,r0,r2, VS
+            .{ .op = 0x6b02_001f, .cond = 11, .literal = min_signed }, // CMP r0,r2, LT
+        };
+        // Each case's literal takes the branch. MOVZ #2 forces fallthrough.
+        // The shifted EOR exercises both outcomes in the same compiled block.
+        for (cases) |case| for ([_]u32{ dynamic, sf | case.literal, sf | 0x5280_0040 }) |first| {
+            // The taken edge observes the first NZCV. Fallthrough reads both
+            // operands after the aliased write and then replaces the flags.
+            for (&ms) |*m| {
+                m.code(pc, &.{
+                    first, 0xd280_0062, 0xd100_0842, // x2 = 3 - 2
+                    sf | case.op, 0x5400_0060 | @as(u32, case.cond), // B.cond +12
+                    0x8b02_0001, 0xeb01_003f, svc, // ADD x1,x0,x2; CMP x1,x1
+                });
+                if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+            }
+            // Warm the full block, then stop before and after the compare,
+            // at the exit itself, and inside the fallthrough arm.
+            for (inputs) |left| {
+                for ([_]u64{ 16, 3, 4, 5, 6, 7 }) |budget| {
+                    for (&ms) |*m| {
+                        m.regs = .{ .pc = pc, .nzcv = 0xf000_0000 };
+                        m.regs.x[3] = 3;
+                        m.regs.x[4] = left ^ 6;
+                        m.cpu.icount = 0;
+                    }
+                    try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+                    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                    try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+                    try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+                }
+                if (first != dynamic) break;
+            }
+            if (jc.enabled) {
+                try t.expect((try ms[0].cpu.lookupIn(tier.Blocks, pc)).jx.st >= jc.compiled);
+                try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+            }
+        };
+    }
+}
+
 test "a64 jit optimizing compiler: region growth scale for every module length" {
     for (0..jc.buf_size + 1) |n| {
         const expected = @max(1, n / 1024 + @as(usize, @intFromBool(n % 1024 >= 512)));
@@ -1662,6 +1721,54 @@ test "a64 jit optimizing compiler: resume at every member across chained region 
                     if (&fast.cpu.priv.blocks[index - 1] == last) break true;
                 } else false;
                 try t.expect(found);
+            }
+        }
+    }
+}
+
+test {
+    _ = @import("../compiler/tests.zig");
+}
+
+test "a64 jit optimizing compiler: multiply, bitfields and all conditional select variants" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const pc = 0x10000;
+    for ([_]u32{ 0, 0x8000_0000 }) |sf| {
+        for ([_]u32{ 0x1a80_0000, 0x1a80_0400, 0x5a80_0000, 0x5a80_0400 }) |select| {
+            for ([_]u32{ 0xeb04_009f, 0xea05_009f, 0xf100_04bf }) |compare| {
+                for (&ms) |*m| {
+                    m.code(pc, &.{
+                        0xd280_0061, // MOV X1, #3
+                        0x9340_1c82, // SXTB X2, W4
+                        sf | 0x1b01_7c42, // MUL R2, R2, R1
+                        0xd341_fc43, // LSR X3, X2, #1
+                        compare, // CMP X4,X4 / TST X4,X5 / CMP X5,#1
+                        sf | select | 0x0003_1042, // R2 <- R2 or transformed R3, NE
+                        0xb7f8_0042, // TBNZ X2,#63,+8
+                        0x9100_0463, // ADD X3,X3,#1
+                        svc,
+                    });
+                    if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+                }
+                for ([_]u64{ 0, 1, 0x80, 0xff, 0x8000_0000_0000_0001 }) |x| {
+                    for ([_]u64{ 16, 5, 6, 7, 8 }) |budget| {
+                        for (&ms) |*m| {
+                            m.regs = .{ .pc = pc, .nzcv = 0x9000_0000 };
+                            m.regs.x[4] = x;
+                            m.regs.x[5] = x & 1;
+                            m.cpu.icount = 0;
+                        }
+                        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+                        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                        try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+                        try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+                    }
+                }
+                if (jc.enabled) {
+                    try t.expect((try ms[0].cpu.lookupIn(tier.Blocks, pc)).jx.st >= jc.compiled);
+                    try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+                }
             }
         }
     }
