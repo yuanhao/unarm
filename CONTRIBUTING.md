@@ -34,7 +34,19 @@ The live site and Linux image are external integration checks. Keep the build, r
 
 Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
 
-After `npm run build`, run both seeded suites. Each generates 8,000 programs by default, compiles on first entry and compares the full register file, remaining budget, retired count and event with the reference interpreter. The second suite also includes unallocated instruction encodings.
+The default SDK uses the release optimizer. Check both versions before making a change to the preview. From the same checkout, build the preview in its own output directory and test it explicitly.
+
+```sh
+npm run build
+npm test
+npm run build:ir
+npm run test:ir
+npm run test:compiler-fuzz -- --traps zig-out/ir/unoarm.wasm
+npm run test:cpu -- -Dunoarm-ir=true
+node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/unoarm.wasm
+```
+
+`test:ir` runs the focused compiler tests with exit learning enabled, the SDK tests and the normal seeded suite using the preview. The explicit trap command adds the second seeded suite. To check the default optimizer, omit the Wasm path as shown below. Each generates 8,000 programs by default, compiles on first entry and compares the full register file, remaining budget, retired count and event with the reference interpreter. The second suite also includes unallocated instruction encodings.
 
 ```sh
 npm run test:compiler-fuzz

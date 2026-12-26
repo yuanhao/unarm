@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {createEngine} from '../lib/index.mjs';
 
 const read = file => readFile(new URL('../zig-out/' + file, import.meta.url));
-const wasm = await read('unoarm.wasm');
+const wasm = await read(process.env.UNOARM_TEST_IR === '1' ? 'ir/unoarm.wasm' : 'unoarm.wasm');
 const engine = await createEngine(wasm);
 const sum = await read('sum.elf');
 const answer = 500000500000n;

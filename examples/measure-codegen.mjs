@@ -78,7 +78,7 @@ function translator(tag) {
   const guard = () => new Uint32Array(r.memory.buffer, Number(r.guardWords()), Number(r.guardLength())).slice();
   return {tag, emit, guard, bytes:0, translated:0, smaller:0, larger:0, changed:0, ms:[]};
 }
-const rows = ['baseline','opt','compact'].map(translator);
+const rows = ['baseline','opt','compact','ir'].map(translator);
 for (const probe of probes) {
   let original, words;
   for (const row of rows) {

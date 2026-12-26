@@ -1426,8 +1426,8 @@ test "a64 jit path: register dispatch across eight cases, short budgets and an u
 test "a64 jit optimizing compiler: aliases, W truncation, stack forwarding and precise exits" {
     var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
     defer for (&ms) |*m| m.deinit();
-    // The first window crosses the 12-op capacity. The following windows
-    // are separated by a flag update and a load from an unmapped address.
+    // The first sequence exceeds the 12-op capacity. Both compilers stop
+    // before TPIDR transfers and a load from an unmapped address.
     const words = [_]u32{
         0xd282_4680, 0xf2aa_cf00, 0xf2d5_79a0, 0xf2ff_ffe0, // constant x0
         0x8b00_0022, 0x8b00_0023, 0x8b02_0042, // duplicate, then x2+x2

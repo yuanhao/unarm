@@ -11,6 +11,8 @@
   "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "zig-out/predicates.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
+    "build:ir": "sh scripts/engine.sh sdk -Dunoarm-ir=true --prefix zig-out/ir && sh scripts/fixture.sh",
+    "test:ir": "sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
     "demo": "node examples/run.mjs",
     "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
     "bench:comparisons": "node examples/measure-comparisons.mjs",

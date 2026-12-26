@@ -182,6 +182,32 @@ pub fn prepareRegisters(e: *Emit) void {
 /// Each compiled interval has only sequential PCs before its final op.
 /// A followed conditional exit can skip bytes even on the continuing path.
 pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
+    if (!@import("kwemu_options").unoarm_ir) {
+        const opt = @import("optimizer.zig");
+        var pc = b.pc;
+        var k: usize = 0;
+        while (k < all.len) {
+            const n = opt.window(all[k..]);
+            if (n >= 2) {
+                // Keep the release emitter's call order. Outlining this
+                // setup changes the layout of the generated SDK.
+                vec.flush(e);
+                if (e.x.stale) {
+                    reload(e);
+                    e.x.stale = false;
+                }
+                opt.compile(e, all[k..][0..n]);
+                k += n;
+                pc +%= n * 4;
+            } else {
+                const o = all[k];
+                emitOp(e, o, k, pc, b, self_loop);
+                pc = nextPc(o, pc);
+                k += 1;
+            }
+        }
+        return pc;
+    }
     const pipeline = @import("../compiler/pipeline.zig");
     var pc = b.pc;
     var k: usize = 0;
