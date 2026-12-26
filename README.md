@@ -62,7 +62,7 @@ This guest deliberately exits with status 42. The command-line runner propagates
 
 ## Decoded instruction groups
 
-The experimental interpreter on this branch recognizes common pairs of adjacent ARM64 operations when it first decodes a block. For example, two loads can share one dispatch. A flag-setting second instruction can also include a following conditional exit. No Wasm module is generated for a group. This works in decoded mode and while JIT mode waits for a block to get hot.
+The decoded interpreter recognizes common pairs of adjacent ARM64 operations when it first decodes a block. For example, two loads can share one dispatch. A flag-setting second instruction can also include a following conditional exit. No Wasm module is generated for a group. This works in decoded mode and while JIT mode waits for a block to get hot.
 
 The [dispatch table](src/a64/plan.zig) uses operation kinds only. Each instruction retains its 16-byte slot, operands and original position. A fault or a code write stops execution at its own instruction. The JIT restores ordinary handler bytes before compiling. This keeps the block validation rules, compilation threshold and CPU ABI unchanged.
 
@@ -95,7 +95,7 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The JIT on this development branch uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.
+The JIT uses an [integer optimizer](src/a64/jit/optimizer.zig) and a shared dispatch path for indirect branches. It plugs into kwemu's decoder, register layout, region builder and Wasm runtime. The decoded and reference execution modes still work independently.
 
 The compiler groups two to twelve consecutive non-faulting integer instructions. It tracks the defining instruction for each input register, folds constants including MOVZ/MOVK sequences, reuses available expressions, removes dead writes and forwards adjacent results on the Wasm operand stack. A memory operation, control transfer, flag update, system register transfer or unsupported instruction ends the window. All registers are live at the boundary. The original guest operation indices, PCs and instruction charges stay intact.
 
@@ -135,11 +135,11 @@ Run `npm run test:compiler` for the targeted alias, missed-history and unmapped-
 
 ### Instruction translations and process switches
 
-The CPU caches executable mappings in a two-way instruction TLB. Each set has two possible page translations. The previous 256 sets could hold 512 pages. This branch uses 1,024 sets for 2,048 pages. Both the interpreter and generated Wasm check the current mapping generation before entering a cached block. The permission checks stay the same.
+The CPU caches executable mappings in a two-way instruction TLB. Each set has two possible page translations. The cache uses 1,024 sets for 2,048 pages. Both the interpreter and generated Wasm check the current mapping generation before entering a cached block. The permission checks stay the same.
 
 Each fill marks one bit for the set. A full flush walks that bitmap, clears both ways in every marked set, then resets its bits. A range flush can leave extra bits, which only cause redundant clears. Initialization sets every bit before the first full flush, since all-zero memory would otherwise look like a mapping for virtual page zero. The 48 KiB of extra translations and 128-byte bitmap use 3,080 slots from the decoded instruction arena. The public CPU size stays at 9 MiB. Use a fresh guest or snapshots made with the same build because the internal offsets of cached blocks have changed.
 
-To isolate mapping conflicts, save the previous SDK Wasm from the control checkout, then run these commands on this branch.
+To isolate mapping conflicts, save the previous SDK Wasm from the control checkout, then run these commands in the current checkout.
 
 ```sh
 npm run build
@@ -151,12 +151,12 @@ The [three-page loop](examples/translations.S) executes the same eight instructi
 ## CPU integration and verification
 
 ```sh
-zig build
+npm run build
 npm run test:cpu
 npm run bench
 ```
 
-The first command builds native and Wasm CPU libraries, test runners and ARM64 guests. The CPU test uses the same path settings as the SDK. It compares generated programs and static ELFs across tiers. Put `qemu-aarch64` on PATH for an independent reference and set `WASM_OPT` to the path of Binaryen's wasm-opt for the memory32 check. The runner reports missing optional tools.
+The first command builds the SDK and its example programs. The CPU test builds the native and Wasm libraries, test runners and ARM64 guests with the same path settings as the SDK. It compares generated programs and static ELFs across tiers. Put `qemu-aarch64` on PATH for an independent reference and set `WASM_OPT` to the path of Binaryen's wasm-opt for the memory32 check. The runner reports missing optional tools.
 
 The benchmark runs five checksum-verified workloads. It times execution after loading each guest, including any JIT compilation. To compare engines, pass a second SDK-compatible Wasm file with `npm run bench -- /path/to/control.wasm`. The script alternates run order. Use `CHAIN=1 npm run bench` to measure chained transfers. Record the machine, Node architecture and version along with the JSON lines.
 
@@ -179,9 +179,9 @@ kernel/build.sh smp
 
 The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 
-## Contributing
+## Regression benchmarks
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.
+See [the release checks](CONTRIBUTING.md#release-checks) for the application tests and the build 422 control.
 
 ### Replay identical ARM64 work
 
@@ -271,3 +271,7 @@ event and remaining budget. The output records warmup installs, additional
 compiles during timing and paired time changes. Negative values mean less
 time. A region can contain several blocks, so a guest branch need not cross
 a Wasm module boundary.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The engine is open source under [GPL-2.0-or-later](LICENSE). The original MIT files retain their notices.

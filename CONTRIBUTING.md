@@ -7,3 +7,25 @@ For a new instruction, add a reference test first. Exercise decoded and JIT path
 For performance work, keep a control build, alternate order and verify identical guest results. Include regressions and report interpreter-only, JIT and application timings separately. Keep live websites optional. Use synthetic, redistributable fixtures in issues and tests. Never include a browser profile, credentials, private image or raw browsing history.
 
 Small contributions are welcome. Good places to begin include a minimal static ELF example, a failing instruction sequence, a browser compatibility report or a new checksum-verified workload.
+
+## Release checks
+
+Build 422 (commit `4495134`) is the control for the ABI 7 engine. Keep a separate checkout with its own build outputs. Use the same Zig and Node versions in both. The release branch adds a correction for stale shared exit hints when exit learning is enabled. The standard SDK and kernel builds leave this option off.
+
+```sh
+npm run build
+npm test
+npm run test:compiler -- -Dkwemu-learn-exit=true
+npm run test:compiler -- -Dunoarm-compact=true
+npm run test:cpu
+npm pack --dry-run
+```
+
+Compare the two SDKs using the [fixed-work tests](README.md#regression-benchmarks). Record failed and refused translations. Check exact register, flag, memory, PC, event and budget agreement before interpreting timings. A skipped external comparison does not count as a pass.
+
+When the Linux integration environment is available, relink **only** the CPU archive. Use the same ABI, kernel, initrd, data disk, root image and host runtime for each arm. Run the guest CPU tests first. Alternate control and candidate order on fresh guest boots. Report each workload and the median of paired differences. Investigate repeatable losses before changing defaults.
+
+- **Linux** uses four guest CPUs. Check shell sorting, Vim substitution, SQLite, gzip round trip, Git, Python and ImageMagick. Reverse job order between pairs and verify each output, including the image checksum.
+- **Desktop** uses six guest CPUs and unchanged Chromium at 1058 × 629. With a disposable signed-out profile, reject optional cookies and visit the [uploads feed](https://www.youtube.com/@YouTube/videos). Measure from navigation to HTTP 200, at least 30 cards and three confirmed thumbnails. Record setup time, reloads and DNS warnings separately. Discard failed loads from timings and report the failures.
+
+The live site and Linux image are external integration checks. Keep the build, replay and CPU tests runnable without either. Do not tune compilation based on site or process identity.
