@@ -2,6 +2,8 @@
 
 [Install](../README.md#install-the-sdk) · [Node.js](#run-from-nodejs) · [Browser](#browser-workers) · [API](#api-reference) · [File and stdin examples](linux.md)
 
+Start with the [local browser demo](../README.md#run-the-browser-demo) to see the decoded interpreter and Wasm JIT execute the same binary. Use a [browser worker](#browser-workers) in a web application. The Node example below checks the same sum and also shows how to pause a guest.
+
 ## Run from Node.js
 
 [Install the SDK](../README.md#install-the-sdk). Save the following as `demo.mjs` and run `node demo.mjs`. The two setup instructions load a 64-bit register in halves. After the second instruction, X20 holds the upper limit for the sum.

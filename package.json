@@ -4,7 +4,7 @@
   "private": true,
   "engines": { "node": ">=24" },
   "type": "module",
-  "description": "Run, debug and replay static ARM64 Linux programs in browsers and Node.js. Based on kwemu.",
+  "description": "ARM64 execution engine and optimizing WebAssembly compiler for browsers and Node.js. Based on kwemu.",
   "license": "GPL-2.0-or-later",
   "exports": {
     ".": {
@@ -98,6 +98,8 @@
     "aarch64",
     "webassembly",
     "emulator",
+    "jit",
+    "compiler",
     "debugger",
     "linux"
   ],

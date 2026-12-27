@@ -21,7 +21,9 @@ const worker = parts.join('\n').replace(/const bytes = async name => \{[^]*?\n\}
 assert(!worker.includes('fetch('));
 new Script(worker);
 const blob = 'URL.createObjectURL(new Blob([' + JSON.stringify(worker) + '], {type:"text/javascript"}))';
-const ui = inline(source('examples/ui.mjs'), "new URL('./worker.mjs', import.meta.url), {type: 'module'}", blob);
+// Reuse a single page-scoped URL when the visitor starts another fresh worker.
+const ui = 'const bundledWorker = ' + blob + ';\n' +
+  inline(source('examples/ui.mjs'), "new URL('./worker.mjs', import.meta.url), {type: 'module'}", 'bundledWorker');
 assert(!/<\/script/i.test(ui));
 let html = inline(source('index.html'), 'src="examples/ui.mjs">', '>' + ui);
 html = inline(html, '<link rel="stylesheet" href="examples/style.css">', '<style>\n' + source('examples/style.css') + '</style>');

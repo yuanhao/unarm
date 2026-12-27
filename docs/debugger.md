@@ -1,6 +1,6 @@
 # Debug an ARM64 program
 
-[Build the debugger locally](../README.md#build-from-source), run `npm start` and open [the local page](http://127.0.0.1:8024/) in desktop Chrome. For an offline session, open `dist/unarm.html` directly. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
+[Build the debugger locally](../README.md#build-from-source), run `npm start` and open [the local page](http://127.0.0.1:8024/) in desktop Chrome. For an offline session, open `dist/unarm.html` directly. Choose **Debugger** in the top navigation. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
 
 ## Watch a loop write to memory
 
@@ -9,6 +9,8 @@
 3. Choose **Step**. The first byte becomes `35` and X1 advances. Choose **Back** to undo the store.
 4. Choose **Clear 1 stop**, then **Run**. The program writes `54321` and exits after 33 instructions. Drag the timeline to any previously reached instruction to replay the prefix.
 5. Choose **Save replay**. Restart the guest and choose **Restore** to verify the checkpoint. Switch to the reference interpreter to compare the same program in another engine.
+
+![Countdown paused after the store. The first byte at SP is 35 in hexadecimal.](countdown.png)
 
 **Step** and **Back** use the right and left arrow keys. Press **R** to restart. Space runs or pauses when focus is outside a control. Restart keeps breakpoints. Switching programs or execution engines clears them. The toolbar's **Hex** button toggles unsigned register values between hex and decimal. The flags show Negative, Zero, Carry and Overflow.
 

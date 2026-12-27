@@ -7,7 +7,7 @@
 | Surface | Scope |
 | --- | --- |
 | Standalone SDK and CLI | Node.js 24, ES modules, TypeScript declarations, static little-endian AArch64 Linux ELF files. The CLI is part of the SDK tarball. |
-| Offline debugger | Desktop Chrome or Chromium with WebAssembly memory64 and table64. Open `unarm.html` directly. Other browsers and mobile devices are unverified. |
+| Browser demo and debugger | Desktop Chrome or Chromium with WebAssembly memory64 and table64. Open `unarm.html` directly. Other browsers and mobile devices are unverified. |
 | Guest inputs | Arguments, environment, fixed stdin and read-only virtual files. See [supported Linux operations and limits](linux.md#compatibility-limits). |
 | Full Linux | Requires [unkernel](https://github.com/pithings/unkernel) and a compatible kernel and distro image. The standalone SDK and its tests are independent of these inputs. The [ABI 9 adapter](../compat/abi9/README.md) has separate checks. |
 
@@ -52,20 +52,20 @@ The first command performs the full check and writes five files only after all c
 | --- | --- |
 | `unarm-<version>-source.tar.gz` | Committed sources, tests, build scripts, documentation, notices and workflow. |
 | `unarm-<version>.tgz` | Installable SDK, CLI, default and selective Wasm engines, six example executables, source and notices. |
-| `unarm.html` | Offline debugger, default engine, examples, source revision and license notices. |
+| `unarm.html` | Offline execution demo, debugger, default engine, examples, source revision and license notices. |
 | `BUILD.json` | Version, commit ID and Node, npm and Zig versions. |
 | `SHA256SUMS` | Digests of the other four files. |
 
-The second command independently rebuilds the package and debugger from the same commit, runs SDK tests and compares the SHA-256 digest of every file, including the checksum list. It rejects missing and extra files. Use the same machine and tool versions. Reproducibility across different platforms or toolchains is unverified. Checksums check equality. They do not authenticate the producer.
+The second command independently rebuilds the package and offline demo from the same commit, runs SDK tests and compares the SHA-256 digest of every file, including the checksum list. It rejects missing and extra files. Use the same machine and tool versions. Reproducibility across different platforms or toolchains is unverified. Checksums check equality. They do not authenticate the producer.
 
-Keep all five files from the same build together. For a first-use check, open `unarm.html` offline and follow the [Countdown walkthrough](../README.md#try-the-debugger). Expand **Source and license notices**. The source revision should match `BUILD.json`. A development build created with `npm run offline` identifies itself as local. The release commands add the exact revision automatically.
+Keep all five files from the same build together. For a first-use check, open `unarm.html` offline and [run the comparison](../README.md#run-the-browser-demo). Verify both sample sets and the sum. Choose **Debugger** for the [Countdown walkthrough](debugger.md). Expand **Source and license notices**. The source revision should match `BUILD.json`. A development build created with `npm run offline` identifies itself as local. The release commands add the exact revision automatically.
 
 ## Required checks
 
 1. Run the default and selective compiler and SDK suites, predicate comparison, seeded normal and trap programs, boundary and resume tests, and compact compiler tests. Run the [three execution policies](engine.md#choosing-an-execution-tier) and the extended dispatch control. Verify the optional [code cache](code-cache.md) across fresh processes and [multicore reuse](multicore-reuse.md) under both policies. The SDK collision tests alternate CPU contexts. A separate SMP kernel test exercises concurrent workers.
 2. Run the CPU suite. Missing QEMU comparisons or a skipped Wasm32 lowering fail the check. Review the log for architecture-specific test skips.
-3. Build the offline debugger. Pack the SDK and verify the source, license and binary entries. Install it offline in a fresh consumer project with install scripts disabled. Type-check and run [the consumer](../test/release-consumer.mts) against both engines. Confirm the installed CLI prints `500000500000`.
-4. Open the offline file in Chromium using [the browser test](../test/browser.mjs). Verify examples, breakpoints, memory, rewind, replay, ELF handling and zero HTTP requests. Check IndexedDB persistence in an [isolated browser context](../test/code-cache-browser.mjs) using intercepted local files.
+3. Build the offline demo. Pack the SDK and verify the source, license and binary entries. Install it offline in a fresh consumer project with install scripts disabled. Type-check and run [the consumer](../test/release-consumer.mts) against both engines. Confirm the installed CLI prints `500000500000`.
+4. Open the offline file in Chromium using [the browser test](../test/browser.mjs). Verify the decoded and JIT results and the reported medians without requiring a timing winner. Check examples, breakpoints, memory, rewind, replay, ELF handling and zero HTTP requests. Check IndexedDB persistence in an [isolated browser context](../test/code-cache-browser.mjs) using intercepted local files.
 5. Rebuild and compare the release files. Keep the corresponding source archive with the binaries.
 
 [CI](../.github/workflows/check.yml) runs these checks on pull requests and manual dispatch with read-only repository access. It keeps no release artifacts. Installation of test tools needs network access. The regression workloads use local fixtures. Changes affecting kernel execution also require separate [Linux application comparisons](linux-regression.md) and [desktop checks](../CONTRIBUTING.md#release-checks) on an appropriate host. Record those outcomes separately, including errors and skipped checks. CI cannot establish a full-system performance claim.

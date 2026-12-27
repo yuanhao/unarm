@@ -4,6 +4,18 @@
 
 The engine runs decoded ARM64 instructions while programs warm up. It compiles hot blocks and links compatible neighbors into regions. The SDK exposes three execution modes. The optional baseline compiler is a build choice inside JIT mode.
 
+## Browser execution demo
+
+Open [the demo](../README.md#run-the-browser-demo) and choose **Run comparison**. The browser executes the bundled `sum.elf` directly through the [SDK](sdk.md) in a dedicated worker. The decoded mode interprets the guest. The JIT mode can translate hot code to Wasm as the guest runs. Both use the same engine build.
+
+Each click creates a new worker. It prepares the engine and program, runs each mode once to warm up, then measures six pairs, alternating which mode goes first. Each sample has a fresh guest and no explicit SDK code cache. The browser may still reuse compiled host code. You can inspect every measured duration in **Method and samples**.
+
+The [worker](../examples/worker.mjs) measures elapsed time around `guest.step(4_000_000)` using `performance.now()`. This includes the call, guest execution, any JIT work and the returned state. It excludes worker creation, engine initialization, ELF loading, result checks and rendering. Values are rounded for display. Browser timer resolution, host compilation and other work on the machine affect short samples.
+
+Every warmup and measured run must exit with status zero after 3,000,089 instructions and two system calls, produce the expected sum in X19 and stdout, leave X20 at zero and emit no stderr. The JIT must install at least one compiled module. The decoded mode must install none. A failed check rejects the comparison. The bars show the two medians relative to the longer time. There is no required winner.
+
+This comparison isolates two modes within one build on one loop. Use the [stock CPU comparison](compare-stock.md) for a matched implementation comparison and the [Linux suite](linux-regression.md) for full applications. The [debugger](debugger.md) runs separately and yields between batches so you can pause. Its wall time is unsuitable for this measurement.
+
 ## Choosing an execution tier
 
 | When | Action |

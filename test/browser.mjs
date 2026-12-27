@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
-// Optional developer dependency. Run after building the single-file debugger.
+// Optional developer dependency. Run after building the single-file demo.
 import {strict as assert} from 'node:assert';
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
@@ -22,8 +22,35 @@ try {
     document.getElementById(id).textContent.includes(value), [id, value]);
   const click = async id => { await page.click(id); await ready(); };
   await page.goto(new URL('../dist/unarm.html', import.meta.url).href);
-  await ready();
-  assert.equal(await page.title(), 'UnARM · ARM64 debugger');
+  assert.equal(await page.title(), 'UnARM · ARM64 execution in the browser');
+  assert.equal(await page.isVisible('#inspector'), false);
+  assert.equal(await page.textContent('#answer'), '—');
+  const compare = async () => {
+    await page.click('#compare');
+    await page.waitForFunction(() => !document.querySelector('#compare').disabled);
+    assert.equal(await page.textContent('#summary'), 'Verified · 3,000,089 instructions per run');
+    assert.equal(await page.textContent('#answer'), '500000500000');
+    await page.click('#samples summary');
+    const samples = await page.locator('#raw div').allTextContents();
+    assert.equal(samples.length, 2);
+    for (const [i, mode] of ['decoded', 'jit'].entries()) {
+      const row = samples[i].split(' · ')[1].split(', ').map(Number).sort((a, b) => a - b);
+      assert.equal(row.length, 6);
+      assert.ok(row.every(ms => Number.isFinite(ms) && ms >= 0));
+      const time = await page.textContent('#' + mode + '-time');
+      const median = (row[2] + row[3]) / 2;
+      if (time === '<0.01 ms') assert.ok(median <= 0.015);
+      else assert.ok(Math.abs(parseFloat(time) - median) < 0.011);
+    }
+    await page.click('#samples summary');
+  };
+  await compare();
+  await compare();
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({width, height:800});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  console.log('Offline ARM64 comparison passed in Chromium', browser.version());
   await page.click('#notices summary');
   const notices = page.locator('#notices pre');
   const names = ['NOTICE.md', 'LICENSE', 'LICENSE-MIT', 'docs/licenses/musl.txt', 'docs/licenses/zig.txt'];
@@ -35,9 +62,16 @@ try {
   if (process.env.UNARM_SOURCE_COMMIT) {
     const commit = process.env.UNARM_SOURCE_COMMIT;
     assert.equal(await page.getAttribute('#notices a', 'href'), 'https://github.com/yuanhao/unarm/tree/' + commit);
-    assert.equal(await page.getAttribute('nav a', 'href'), 'https://github.com/yuanhao/unarm/blob/' + commit + '/docs/debugger.md');
+    assert.equal(await page.getAttribute('#guide', 'href'), 'https://github.com/yuanhao/unarm/blob/' + commit + '/README.md');
   }
   await page.click('#notices summary');
+  await page.click('#switch');
+  await ready();
+  assert.equal(await page.title(), 'UnARM · ARM64 debugger');
+  assert.equal(await page.isVisible('#engine'), false);
+  if (process.env.UNARM_SOURCE_COMMIT)
+    assert.equal(await page.getAttribute('#guide', 'href'),
+      'https://github.com/yuanhao/unarm/blob/' + process.env.UNARM_SOURCE_COMMIT + '/docs/debugger.md');
   assert.equal(await page.locator('#code button').count(), 17);
   await click('#code button:nth-child(5)');
   await click('#run');
@@ -97,6 +131,9 @@ try {
     await page.setViewportSize({width, height:800});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
+  await page.click('#switch');
+  await page.waitForSelector('#compare');
+  assert.equal(await page.textContent('#answer'), '—');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('Offline debugger passed in Chromium', browser.version());

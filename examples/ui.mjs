@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
 const $ = id => document.getElementById(id);
-const worker = new Worker(new URL('./worker.mjs', import.meta.url), {type: 'module'});
+const worker = new URLSearchParams(location.search).get('view') === 'debugger' ? createWorker() : null;
+function createWorker() {
+  return new Worker(new URL('./worker.mjs', import.meta.url), {type: 'module'});
+}
 const hex = (n, width = 8) => n.toString(16).padStart(width, '0');
 const addr = pc => '0x' + hex(pc);
 const format = n => Number(n).toLocaleString('en-US');
@@ -124,8 +127,8 @@ function paint(d) {
   });
   $('memory').replaceChildren(...(cells.length ? rows : ['No readable bytes at this address']));
 }
-worker.onerror = event => error(event.message || 'Worker failed to load');
-worker.onmessage = ({data}) => {
+if (worker) worker.onerror = event => error(event.message || 'Worker failed to load');
+if (worker) worker.onmessage = ({data}) => {
   if (data.error) return error(data.error);
   busy = false;
   if (data.record) {
@@ -186,11 +189,71 @@ $('record').onchange = async () => {
   try { send('restore', JSON.parse(await file.text())); }
   catch { error('Invalid replay JSON'); }
 };
-document.addEventListener('keydown', e => {
+if (worker) document.addEventListener('keydown', e => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.target.matches('select, input')) return;
   if (e.key === ' ' && e.target.matches('button')) return;
   const key = {ArrowLeft:'back', ArrowRight:'step', r:'reset', ' ':'run'}[e.key];
   if (key) { e.preventDefault(); $(key).click(); }
 });
-busy = false;
-load();
+function compare() {
+  const button = $('compare');
+  button.disabled = true;
+  $('answer').textContent = '—';
+  $('summary').className = '';
+  $('summary').textContent = 'Running and verifying…';
+  $('raw').replaceChildren();
+  for (const mode of ['decoded', 'jit']) {
+    $(mode + '-time').textContent = '—';
+    $(mode + '-bar').style.width = '0%';
+  }
+  let runner, timer;
+  function finish(problem) {
+    clearTimeout(timer);
+    runner?.terminate();
+    button.disabled = false;
+    button.querySelector('span').textContent = 'Run again';
+    if (problem) {
+      $('summary').textContent = problem;
+      $('summary').className = 'failed';
+    }
+  }
+  try {
+    runner = createWorker();
+    timer = setTimeout(() => finish('Timed out. Close busy tabs and try again.'), 30000);
+    runner.onerror = e => finish(e.message || 'Worker failed to load');
+    runner.onmessage = ({data: {samples, error}}) => {
+      if (error) return finish(error);
+      const medians = {};
+      for (const mode of ['decoded', 'jit']) {
+        const times = samples[mode].map(s => s.ms);
+        const label = mode === 'jit' ? 'Wasm JIT' : 'Decoded';
+        $('raw').append(element('div', label + ' (ms) · ' + times.map(ms => ms.toFixed(2)).join(', ')));
+        const sorted = times.slice().sort((a, b) => a - b);
+        medians[mode] = (sorted[2] + sorted[3]) / 2;
+      }
+      const longest = Math.max(medians.decoded, medians.jit);
+      for (const [mode, ms] of Object.entries(medians)) {
+        $(mode + '-time').textContent = ms < 0.01 ? '<0.01 ms' : ms.toFixed(2) + ' ms';
+        $(mode + '-bar').style.width = (longest ? 100 * ms / longest : 0) + '%';
+      }
+      const first = samples.jit[0];
+      $('answer').textContent = first.output;
+      $('summary').textContent = 'Verified · ' + format(first.instructions) + ' instructions per run';
+      finish();
+    };
+    runner.postMessage({action: 'compare'});
+  } catch (e) { finish(e.message || 'Unable to start a worker'); }
+}
+
+if (worker) {
+  $('engine').hidden = true;
+  $('inspector').hidden = false;
+  $('switch').href = '?view=engine';
+  $('switch').textContent = 'Engine demo';
+  $('guide').href = $('guide').href.replace('/README.md', '/docs/debugger.md');
+  document.title = 'UnARM · ARM64 debugger';
+  busy = false;
+  load();
+} else {
+  $('compare').onclick = compare;
+}

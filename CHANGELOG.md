@@ -2,14 +2,15 @@
 
 ## 0.2.0 · First release under the UnARM name
 
-Run a trusted static ARM64 Linux executable in a desktop browser or Node.js 24. Try [rewinding a store](README.md#try-the-debugger), then [embed the engine](docs/sdk.md) in a project.
+Run ARM64 code in your browser with an interpreter and an optimizing WebAssembly compiler. [Compare both modes](README.md#run-the-browser-demo), then [embed the engine](docs/sdk.md) in a web app or Node.js 24.
 
 ### Changes since 0.1.0
 
-- **Offline debugging.** The [Countdown walkthrough](README.md#try-the-debugger) shows how to stop before a store, inspect a byte, rewind the instruction and verify a saved replay. The offline file includes source revision information and license notices.
+- **Browser execution.** The offline HTML runs an ARM64 binary locally and compares execution times for the decoded interpreter and Wasm JIT. Every run checks the result and instruction count.
 - **Compilation.** The [compiler](docs/engine.md) simplifies integer operations and branches when it can prove the result. A direct compiler for short loops and an adaptive compilation policy are available as [build options](docs/engine.md#choosing-an-execution-tier). Both stay off by default.
 - **Linux integration.** ABI 7 shared-memory builds specialize 64 common ARM64 instruction pairs. Extra reuse of register inputs and checked addresses across blocks is opt-in with `-Dunarm-region-reuse=true`. These settings addressed Git and Python regressions during testing. The standalone SDK specializes 36 pairs.
 - **Code reuse.** The [code cache](docs/code-cache.md) can defer compilation when restoring Wasm. You control storage and persistence. The [ABI 9 adapter](compat/abi9/README.md) supports optional translation reuse across CPU workers.
+- **Supporting tools.** Choose **Debugger** for [breakpoints and replay](docs/debugger.md). The offline file includes source revision information and license notices.
 - **Verification.** [Linux comparisons](docs/linux-regression.md) support `--git-python` to repeat both workloads in alternating kernel order. The [release checks](docs/release.md) exercise the shared-memory compiler, installed CLI, TypeScript API, offline debugger and CPU reference workloads.
 
 ### Migrating from UnoARM

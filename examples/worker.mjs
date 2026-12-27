@@ -64,9 +64,36 @@ function tick(ticket) {
     }
   } catch (error) { fail(error); }
 }
+// Compare identical guest work in a dedicated worker, outside debugger ticks.
+async function measureSum() {
+  const program = await bytes('sum.elf');
+  const cpu = await createEngine(await bytes('unarm.wasm'));
+  const samples = {decoded: [], jit: []};
+  function once(mode) {
+    const guest = cpu.load(program, {mode, deterministic: true, maxOutput: 64});
+    const start = performance.now();
+    const state = guest.step(4_000_000);
+    const ms = performance.now() - start;
+    const {stdout, stderr} = guest.output();
+    if (state.exitCode !== 0 || state.instructions !== 3_000_089n || state.syscalls !== 2n ||
+        state.x[19] !== 500000500000n || state.x[20] !== 0n || stderr.length ||
+        decode(stdout) !== '500000500000\n' || state.jit.failures ||
+        (mode === 'jit' ? !state.jit.compiled : state.jit.compiled !== 0))
+      throw new Error('Verification failed in ' + mode + ' mode');
+    return {ms, output: decode(stdout).trim(), instructions: Number(state.instructions)};
+  }
+  for (const mode of ['decoded', 'jit']) once(mode);
+  for (let pair = 0; pair < 6; pair++) {
+    for (const mode of (pair % 2 ? ['jit', 'decoded'] : ['decoded', 'jit']))
+      samples[mode].push(once(mode));
+  }
+  postMessage({samples});
+}
+
 self.onmessage = async ({data: {action, value}}) => {
   try {
     stop();
+    if (action === 'compare') return await measureSum();
     if (action === 'load') {
       const {example, elf, mode} = value;
       if (!elf && !examples.includes(example)) throw new Error('Unknown example');
