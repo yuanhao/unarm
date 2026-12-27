@@ -457,7 +457,9 @@ pub fn blockUse(o: []const Op) Use {
 }
 
 pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {
-    mem.beginRegion(e, cpu, rg, use);
+    // The prologue needs the memory planner's reachability before it
+    // allocates input slots. Other configurations still plan here.
+    if (!plan_before_inputs) _ = mem.beginRegion(e, cpu, rg, use);
     alu.beginRegion(e, cpu, rg);
 }
 
@@ -621,6 +623,7 @@ fn loadRegs(e: *Emit, use: Use, kill: EntryKills) void {
 }
 
 const color_inputs = @import("kwemu_options").proven_ir and @import("kwemu_options").path_learn;
+const plan_before_inputs = color_inputs and mem.region_reuse;
 const inputs = @import("../compiler/region_inputs.zig");
 
 /// Each entry, including a direct checked link, lands before these loads.
@@ -640,7 +643,11 @@ pub fn prologue(e: *Emit, use: Use) void {
         if (e.rg) |rg| {
             if (color_inputs) {
                 const reads = rg.inputs.reads[0..rg.n];
-                rg.inputs.private = inputs.partition(reads, use.write);
+                const keep = if (plan_before_inputs)
+                    inputs.pinned(reads, mem.beginRegion(e, rg.cpu, rg, use))
+                else
+                    0;
+                rg.inputs.private = inputs.partition(reads, use.write | keep);
                 if (rg.inputs.private != 0) {
                     const base = cm.local(0);
                     inputs.assign(reads, e.local_map.slots[base..][0..32], &e.local_map.next);

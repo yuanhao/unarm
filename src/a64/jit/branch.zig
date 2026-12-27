@@ -1036,3 +1036,53 @@ test "a64 jit optimizing compiler: distinct member inputs, indexed stores, entry
     _ = try p.go(r, 1000);
     try tt.expectEqual(@as(u64, 0x10010), p.m[0].regs.pc);
 }
+
+test "a64 jit optimizing compiler: invariant indices preserve either region entry and precise faults" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // Both pages access adjacent words via the same loop-invariant
+    // expression. The first uses a temporary base, the second a copied index.
+    for ([_]u32{ 0x7000, 0x5000, 0xd000 }, [_]u64{ 1, 0xffff_ffff_0000_0001, 0x1234_5678_ffff_ffff }) |form, x| {
+        p.load(&.{
+            0x8b0a_0042, // ADD X2,X2,X10
+            0x9100_210b, // ADD X11,X8,#8
+            0xf829_0962 | form, // STR X2,[X11,X9,LSL/UXTW/SXTW #3]
+            0xf100_0421, // SUBS X1,X1,#1
+            encBcond(0, 0x10010, 0x10018),
+            encB(0x10014, 0x20000),
+        }, &.{
+            0x8b0c_0063, // ADD X3,X3,X12
+            0xaa09_03e5, // MOV X5,X9
+            0xf825_0903 | form, // STR X3,[X8,X5,...]
+            0xf869_0904 | form, // LDR X4,[X8,X9,...]
+            encB(0x20010, 0x10000),
+        });
+        var r: Regs = .{ .pc = 0x10000 };
+        r.x[1] = 2000;
+        r.x[8] = 0x40020;
+        r.x[9] = x;
+        r.x[10] = 3;
+        r.x[12] = 29;
+        try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(r, 100000));
+        if (jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+        for ([_]u64{ 0x10000, 0x20000 }) |pc| {
+            r.pc = pc;
+            for (1..28) |limit| _ = try p.go(r, limit);
+        }
+        // A wide guard must not convert a valid partial execution into a
+        // premature fault. At either end of the page, the first store
+        // commits and the actual second store faults at its own PC.
+        const adjust: u64 = if (form == 0xd000) 8 else 0 -% @as(u64, 8);
+        r.pc = 0x20000;
+        r.x[8] = 0x40ff8 +% adjust;
+        _ = try p.go(r, 1000);
+        try tt.expectEqual(@as(u64, 0x10008), p.m[0].regs.pc);
+        r.pc = 0x10000;
+        r.x[8] = 0x3fff8 +% adjust;
+        r.x[1] = 1;
+        try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(r, 1000));
+        r.x[1] = 2;
+        _ = try p.go(r, 1000);
+        try tt.expectEqual(@as(u64, 0x20008), p.m[0].regs.pc);
+    }
+}

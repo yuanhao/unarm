@@ -38,6 +38,9 @@ const Use = jit.Use;
 const Emit = jit.Emit;
 const At = jit.At;
 const W = jc.W;
+const opts = @import("kwemu_options");
+const regions = @import("../compiler/region_inputs.zig");
+pub const region_reuse = opts.region_reuse;
 
 pub const kinds = [_]ops.H{
     .ldr8_i,  .ldr16_i, .ldr32_i, .ldr64_i, .ldr8_w,  .ldr16_w, .ldr32_w, .ldr64_w, .ldr8_r,  .ldr16_r,
@@ -72,6 +75,7 @@ const RgHoist = struct {
     is_const: bool = false,
     is_write: bool = false,
     reg: u8 = 0, // 0..31 when !is_const
+    index: IndexTerm = .{},
     span: u16 = 0,
     min_off: i64 = 0, // or const_page << 12 when is_const
 };
@@ -86,7 +90,7 @@ pub const Ext = struct {
     // Region-wide loop-invariant hoist state (set once by beginRegion)
     rg_hoist: [n_hoist_slots]RgHoist = @splat(.{}),
     n_rg_hoist: u8 = 0,
-    rg_in_loop: u16 = 0, // bit m = member m is in a region CFG loop
+    rg_eligible: u16 = 0, // members eligible for a region-wide guarded address
     // The planners' scratch, here rather than on the kernel stack (the Emit
     // lives in the CPU, jitcore.zig `newEmit`).
     tmp: Tmp = undefined,
@@ -313,6 +317,8 @@ fn emitAddr(e: *Emit, o: Op, at: At, tlb_off: u64, size: u64, is_reg: bool, wb: 
             if (h.is_const) {
                 e.k64(@bitCast(h.min_off));
                 e.set(cm.l_va);
+            } else if (region_reuse and h.index.slot != ops.zr) {
+                h.index.address(e, h.reg, h.min_off);
             } else {
                 vaImm(e, h.reg, @bitCast(h.min_off));
             }
@@ -638,6 +644,60 @@ fn inSymRange(x: i64) bool {
     return x >= -max_sym_off and x <= max_sym_off;
 }
 
+/// Key for base + extend(index) << shift + offset. XZR denotes no index.
+/// Only integer register-offset encodings have this particular layout.
+/// Keep the key in existing padding so the 8 KiB emitter bound is unchanged.
+const IndexTerm = packed struct(u16) {
+    slot: u6 = ops.zr,
+    extension: enum(u2) { lsl, uxtw, sxtw } = .lsl,
+    shift: u2 = 0,
+    reserved: u6 = 0,
+
+    fn key(x: IndexTerm) u16 {
+        return @bitCast(x);
+    }
+
+    fn derive(o: Op, mi: MemDesc, syms: *const [32]SymVal) ?IndexTerm {
+        if (!mi.is_reg) return .{};
+        if (!region_reuse or o.c >= 32) return null;
+        switch (o.h) {
+            .ldr8_r, .ldr16_r, .ldr32_r, .ldr64_r, .str8_r, .str16_r, .str32_r, .str64_r => {},
+            else => return null,
+        }
+        const x = syms[o.c];
+        // A copy is transparent. Even a small offset before a W extension
+        // could wrap, so never commute it with the extension.
+        if (x.kind != .reg_off or x.root >= 32 or x.off != 0) return null;
+        const slot: u6 = @intCast(x.root);
+        const full = std.math.maxInt(u64);
+        if (o.e <= 3 and o.f == 0 and o.imm == full) return .{ .slot = slot, .shift = @intCast(o.e) };
+        if (o.e != 32 or o.f < 29 or o.f > 32) return null;
+        const shift: u2 = @intCast(32 - o.f);
+        if (o.imm == full) return .{ .slot = slot, .extension = .sxtw, .shift = shift };
+        if (o.imm == @as(u64, 0xffff_ffff) << shift) return .{ .slot = slot, .extension = .uxtw, .shift = shift };
+        return null;
+    }
+
+    fn address(x: IndexTerm, e: *Emit, base: u8, off: i64) void {
+        cm.get(e, base);
+        cm.get(e, x.slot);
+        if (x.extension != .lsl) {
+            e.op(W.i32_wrap);
+            e.op(if (x.extension == .sxtw) W.i64_ext_s else W.i64_ext_u);
+        }
+        if (x.shift != 0) {
+            e.k64(x.shift);
+            e.op(W.i64_shl);
+        }
+        e.op(W.i64_add);
+        if (off != 0) {
+            e.k64(@bitCast(off));
+            e.op(W.i64_add);
+        }
+        e.set(cm.l_va);
+    }
+};
+
 fn stepSym(syms: *[32]SymVal, o: Op, next_id: *u16) void {
     switch (o.h) {
         .nop, .b_f => return,
@@ -758,12 +818,13 @@ const Cluster = struct {
 
 /// A region-invariant base register's accesses (`beginRegion`).
 const Cand = struct {
-    valid: bool = false,
     is_write: bool = false,
     reg: u8 = 0,
+    index: IndexTerm = .{},
+    members: u16 = 0,
     min_off: i64 = 0,
     max_off: i64 = 0,
-    hits: u16 = 0,
+    hits: u16 = 0, // zero for an unused or already selected candidate
 };
 
 /// A self-loop-invariant base's accesses (`loopPreheader`).
@@ -800,15 +861,15 @@ const Tmp = struct {
     },
 };
 
-/// Region-level loop-invariant TLB hoisting planner (called once before
-/// `emitMembers` for v1 regions). Finds up to 4 region-invariant base registers
-/// (never written anywhere in the region, with no generic calls in the region)
-/// accessed inside region CFG loops, and allocates `l_hoist + 0..3` slots for them.
-pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: Use) void {
+/// Allocate up to four guarded region-invariant addresses in a v1 region.
+/// A check is lazy at the first access from any entry. No predecessor
+/// facts or speculative guest loads are needed. Return the multi-member
+/// cycles for the register allocator to avoid a second graph traversal.
+pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: Use) u16 {
     e.x.mem.n_rg_hoist = 0;
-    e.x.mem.rg_in_loop = 0;
+    e.x.mem.rg_eligible = 0;
     const n_m = rg.n;
-    if (n_m < 2 or n_m > jc.max_members) return;
+    if (n_m < 2 or n_m > jc.max_members) return 0;
 
     // Step 1: Build region CFG reachability & verify no generic call exists in region.
     var succ: [jc.max_members]u32 = @splat(0);
@@ -818,7 +879,7 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
         var u: usize = 0;
         while (u < all.len and jit.supported(all[u])) u += 1;
         for (all[0..u]) |op| {
-            if (isGenericCall(e, op)) return; // conservative: skip region hoisting if any generic call
+            if (isGenericCall(e, op)) return 0; // conservative: skip region hoisting if any generic call
             switch (op.h) {
                 .bcond_x, .cbz_x, .tbz_x, .b, .bl, .goto => {
                     if (rg.memberAt(op.imm)) |t| succ[m] |= @as(u32, 1) << @intCast(t);
@@ -848,17 +909,21 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
             in_loop_mask |= @as(u16, 1) << @intCast(m);
         }
     }
-    if (in_loop_mask == 0) return;
-    e.x.mem.rg_in_loop = in_loop_mask;
+    if (!region_reuse and in_loop_mask == 0) return 0;
+    // Keep every slot available to loops when there is a cycle. In a
+    // straight-line region require reuse between reachable members below.
+    const eligible = if (in_loop_mask != 0) in_loop_mask else @as(u16, @truncate((@as(u32, 1) << @intCast(n_m)) - 1));
+    e.x.mem.rg_eligible = eligible;
 
-    // Step 2: Scan loop members for accesses via region-invariant registers (never written in region).
+    // Step 2: Both address terms must remain invariant throughout the region.
     // Keep R and W separate so a read never suffers a spurious write-TLB miss.
     const cands = &e.x.mem.tmp.region.cands;
     cands.* = @splat(.{});
     var n_cand: usize = 0;
 
     for (0..n_m) |m| {
-        if (in_loop_mask & (@as(u16, 1) << @intCast(m)) == 0) continue;
+        const member = @as(u16, 1) << @intCast(m);
+        if (eligible & member == 0) continue;
         const blk = rg.block(m);
         const all = jit.ops(cpu, blk);
         var u: usize = 0;
@@ -869,10 +934,14 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
         for (0..32) |r| syms[r] = .{ .kind = .reg_off, .root = @intCast(r), .off = 0 };
         var next_id: u16 = 32;
         for (all[0..lim]) |op| {
-            if (memDesc(op)) |mi| {
-                if (!mi.is_reg and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
+            if (memDesc(op)) |raw| {
+                const mi = if (region_reuse) resolveIndex(op, raw, syms) else raw;
+                const index = IndexTerm.derive(op, mi, syms);
+                if (index != null and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
                     const sv = syms[mi.base];
-                    if (sv.kind == .reg_off and sv.root < 32 and (region_use.write & (@as(u32, 1) << @intCast(sv.root))) == 0 and inSymRange(mi.off)) {
+                    if (sv.kind == .reg_off and sv.root < 32 and inSymRange(mi.off) and
+                        region_use.write & (cm.xbit(@intCast(sv.root)) | cm.xbit(index.?.slot)) == 0)
+                    {
                         const eff = sv.off + mi.off;
                         if (inSymRange(eff)) {
                             const end_off = eff + @as(i64, mi.size) - 1;
@@ -880,13 +949,14 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
                             var found = false;
                             for (0..n_cand) |ci| {
                                 const c = &cands[ci];
-                                if (c.reg == reg and c.is_write == mi.is_write) {
+                                if (c.reg == reg and c.index.key() == index.?.key() and c.is_write == mi.is_write) {
                                     const lo = @min(c.min_off, eff);
                                     const hi = @max(c.max_off, end_off);
                                     if (hi - lo <= max_span_hoist) {
                                         c.min_off = lo;
                                         c.max_off = hi;
                                         c.hits += 1;
+                                        c.members |= member;
                                         found = true;
                                         break;
                                     }
@@ -894,9 +964,10 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
                             }
                             if (!found and n_cand < cands.len) {
                                 cands[n_cand] = .{
-                                    .valid = true,
                                     .is_write = mi.is_write,
                                     .reg = reg,
+                                    .index = index.?,
+                                    .members = member,
                                     .min_off = eff,
                                     .max_off = end_off,
                                     .hits = 1,
@@ -911,27 +982,38 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
         }
     }
 
+    // Multiple hits within one acyclic member already use the cheaper
+    // intra-member planner. Likewise two mutually exclusive arms cannot
+    // reuse one another's check.
+    if (region_reuse and in_loop_mask == 0) {
+        for (cands[0..n_cand]) |*c| {
+            if (c.hits < 2 or !regions.connected(reach[0..n_m], c.members)) c.hits = 0;
+        }
+    }
+
     // Pick up to n_hoist_slots candidates with highest hit count
     var picked: usize = 0;
     while (picked < n_hoist_slots) {
         var best: ?usize = null;
         for (0..n_cand) |ci| {
-            if (!cands[ci].valid) continue;
+            if (cands[ci].hits == 0) continue;
             if (best == null or cands[ci].hits > cands[best.?].hits) best = ci;
         }
         const bi = best orelse break;
         const c = cands[bi];
-        cands[bi].valid = false;
+        cands[bi].hits = 0;
         e.x.mem.rg_hoist[picked] = .{
             .is_const = false,
             .is_write = c.is_write,
             .reg = c.reg,
+            .index = c.index,
             .span = @intCast(c.max_off - c.min_off),
             .min_off = c.min_off,
         };
         picked += 1;
     }
     e.x.mem.n_rg_hoist = @intCast(picked);
+    return if (region_reuse and in_loop_mask != 0) regions.reentered(reach[0..n_m]) else 0;
 }
 
 /// Self-loop preheader TLB hoisting: called right BEFORE `e.open(W.loop, W.void_t)`
@@ -1097,11 +1179,11 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
     const n = @min(o.len, max_plan_ops);
     if (n == 0) return;
 
-    // Check if this member is in a region loop with region-hoisted bases
+    // Check if this member can use region-wide guarded addresses.
     const use_rg_hoist = blk: {
         if (ext.n_rg_hoist == 0) break :blk false;
         const rg = e.rg orelse break :blk false;
-        break :blk (ext.rg_in_loop & (@as(u16, 1) << @intCast(rg.cur))) != 0;
+        break :blk (ext.rg_eligible & (@as(u16, 1) << @intCast(rg.cur))) != 0;
     };
     var rg_hoist_seen: u8 = 0; // bit s = slot s already emitted rg_hoist_head in this member
     var eff_skip: u64 = skip_mask;
@@ -1129,9 +1211,10 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
         if ((eff_skip & (@as(u64, 1) << @intCast(k))) == 0) {
             if (memDesc(op)) |raw| {
                 const mi = resolveIndex(op, raw, syms);
-                // First check if claimed by a region-level loop-invariant hoist slot
+                // A region slot also has to match the exact index transform.
                 var claimed_rg = false;
-                if (use_rg_hoist and !mi.is_reg and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
+                const index = if (use_rg_hoist) IndexTerm.derive(op, mi, syms) else null;
+                if (index != null and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
                     const sv = syms[mi.base];
                     if (sv.kind == .reg_off and sv.root < 32 and inSymRange(mi.off)) {
                         const eff = sv.off + mi.off;
@@ -1139,7 +1222,7 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
                             const end_off = eff + @as(i64, mi.size) - 1;
                             for (0..ext.n_rg_hoist) |s| {
                                 const h = ext.rg_hoist[s];
-                                if (!h.is_const and h.reg == sv.root and (h.is_write == mi.is_write or (h.is_write and !mi.is_write))) {
+                                if (!h.is_const and h.reg == sv.root and h.index.key() == index.?.key() and (h.is_write == mi.is_write or (h.is_write and !mi.is_write))) {
                                     if (eff >= h.min_off and end_off <= h.min_off + @as(i64, h.span)) {
                                         const sbit = @as(u8, 1) << @intCast(s);
                                         const is_first = (rg_hoist_seen & sbit) == 0;
@@ -1825,4 +1908,72 @@ test "a64 jit optimizing compiler: preserve decoded sign extension and reject un
     var masked = op;
     masked.imm = 0xffff;
     try t.expectEqual(@as(i64, 65528), resolveIndex(masked, mi, &syms).off);
+}
+
+test "a64 jit optimizing compiler: region addresses require an invariant expression on a reachable edge" {
+    if (!jc.enabled or jc.max_members < 2) return error.SkipZigTest;
+    const t = std.testing;
+    var m = try @import("../machine.zig").Machine.init(t.allocator);
+    defer m.deinit();
+    const cpu = m.cpu;
+    var rg = jc.Region{ .cpu = cpu, .n = 2 };
+    for (0..2) |i| {
+        rg.idx[i] = @intCast(i);
+        const b = &cpu.priv.blocks[i];
+        b.* = std.mem.zeroes(kwemu.Block);
+        b.pc = (i + 1) * 0x10000;
+        b.end_pc = b.pc + 12;
+        b.op = @intCast(3 * i);
+        b.n = 3;
+        b.ninsn = 3;
+    }
+    const code = cpu.opArena(Op)[0..6];
+    code[0] = ops.decode(0x9100_210b, 0).op(); // ADD X11,X8,#8
+    code[1] = ops.decode(0xf869_7962, 0).op(); // LDR X2,[X11,X9,LSL #3]
+    code[2] = .{ .h = .b, .imm = 0x20000 };
+    code[3] = ops.decode(0xf869_7903, 0).op(); // LDR X3,[X8,X9,LSL #3]
+    code[4] = ops.decode(0xf869_7904, 0).op();
+    code[5] = .{ .h = .b, .imm = 0x30000 };
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    var e = Emit{ .buf = buf, .mem32 = false, .rg = &rg, .table = true };
+    const ext = &e.x.mem;
+    try t.expectEqual(0, beginRegion(&e, cpu, &rg, jit.blockUse(code)));
+    if (!region_reuse) {
+        try t.expectEqual(0, ext.n_rg_hoist);
+        return;
+    }
+    try t.expectEqual(1, ext.n_rg_hoist);
+    try t.expectEqual(9, ext.rg_hoist[0].index.slot);
+    try t.expectEqual(3, ext.rg_hoist[0].index.shift);
+    try t.expectEqual(15, ext.rg_hoist[0].span);
+    beginMember(&e, code[0..3]);
+    try t.expect(ext.plan[1].mode == .rg_hoist_head and ext.plan[1].delta == 8);
+    rg.cur = 1;
+    beginMember(&e, code[3..6]);
+    try t.expect(ext.plan[0].mode == .rg_hoist_head and ext.plan[0].delta == 0);
+    try t.expect(ext.plan[1].mode == .rg_hoist_use and ext.plan[1].delta == 0);
+    code[5].imm = 0x10000;
+    try t.expectEqual(3, beginRegion(&e, cpu, &rg, jit.blockUse(code)));
+    code[5].imm = 0x30000;
+    // Same register numbers, different UXTW/SXTW transforms.
+    code[1] = ops.decode(0xf869_5962, 0).op();
+    code[3] = ops.decode(0xf869_d903, 0).op();
+    code[4] = code[3];
+    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
+    try t.expectEqual(0, ext.n_rg_hoist);
+    code[1] = ops.decode(0xf869_d962, 0).op();
+    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
+    try t.expectEqual(1, ext.n_rg_hoist);
+    // A write to the index in either member or a call to an opaque
+    // helper must veto reuse, even if it follows both accesses.
+    code[4] = ops.decode(0x9100_0529, 0).op(); // ADD X9,X9,#1
+    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
+    try t.expectEqual(0, ext.n_rg_hoist);
+    if (jc.table_ok) {
+        code[4] = ops.generic(0xd53b_e040, 0, false).op(); // MRS X0,CNTVCT_EL0
+        try t.expect(isGenericCall(&e, code[4]));
+        _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
+        try t.expectEqual(0, ext.n_rg_hoist);
+    }
 }

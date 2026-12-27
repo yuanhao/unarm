@@ -53,6 +53,7 @@ pub fn build(b: *std.Build) void {
     const selective = b.option(bool, "unoarm-selective", "Use the broader heuristic IR policy");
     const ir = b.option(bool, "unoarm-ir", "Force full IR (true) or the build 422 integer optimizer (false)");
     const proven_ir = optimize_a64 and !compact_a64 and ir == null and selective == null;
+    const region_reuse = (b.option(bool, "unoarm-region-reuse", "Reuse loop inputs and checked addresses across ARM64 blocks") orelse true) and proven_ir;
     const selective_ir = selective orelse false;
     const unoarm_ir = ir orelse (proven_ir or selective_ir);
     if (selective_ir and !unoarm_ir) @panic("selective compilation requires the IR compiler");
@@ -92,8 +93,8 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, full_pairs, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, full_pairs, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -344,7 +345,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unoarm_ir: bool, selective_ir: bool, proven_ir: bool, full_pairs: bool, multicore: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unoarm_ir: bool, selective_ir: bool, proven_ir: bool, region_reuse: bool, full_pairs: bool, multicore: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -370,6 +371,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "unoarm_ir", unoarm_ir);
     o.addOption(bool, "selective_ir", selective_ir);
     o.addOption(bool, "proven_ir", proven_ir);
+    o.addOption(bool, "region_reuse", region_reuse);
     o.addOption(bool, "full_pairs", full_pairs);
     o.addOption(bool, "multicore", multicore);
     o.addOption(u32, "jit_targets", jit_targets);
