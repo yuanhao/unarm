@@ -48,13 +48,21 @@ export interface CodeCacheOptions {
   /** Generated Wasm bytes, excluding host memory overhead. 1 byte to 64 MiB. Default 4 MiB. */
   maxBytes?: number
 }
+export interface CodeWarmup {
+  /** Maximum modules to compile, newest first. Default 8. Zero defers all work. */
+  maxModules?: number
+  /** Maximum total input bytes to compile. Default 64 KiB. */
+  maxBytes?: number
+}
 export interface CodeCache {
-  stats(): {entries: number, bytes: number, hits: number, misses: number,
-    evictions: number, bypassed: number, precompiled: number}
+  stats(): {entries: number, bytes: number, resident: number, hits: number, misses: number,
+    evictions: number, bypassed: number, precompiled: number, lazyCompiles: number}
   /** Snapshot of generated Wasm bytecode in least-to-most recently used order. */
   snapshot(): Promise<Uint8Array>
-  /** Validate and precompile a trusted snapshot, then replace the old entries atomically. */
-  restore(snapshot: Uint8Array): Promise<void>
+  /** Validate a trusted snapshot, warm recent modules within the budget and replace entries atomically. */
+  restore(snapshot: Uint8Array, budget?: CodeWarmup): Promise<void>
+  /** Compile another bounded batch without changing recency order. */
+  warmup(budget?: CodeWarmup): Promise<{modules: number, bytes: number}>
   /** Discard entries. Cumulative counters and running instances are unaffected. */
   clear(): void
 }

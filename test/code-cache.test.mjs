@@ -43,7 +43,7 @@ test('one cache serves independent engines without sharing instances or affectin
   assert.deepEqual(paused.output().stdout, expected.stdout);
 });
 
-test('a fresh Node process precompiles the saved bytecode before the first guest', async () => {
+test('a fresh Node process can restore eagerly or defer until the first matching guest', async () => {
   const cache = createCodeCache();
   const cold = (await createEngine(module,{cache})).run(sum);
   assert.equal(cache.stats().misses, cold.jit.compiled);
@@ -52,24 +52,33 @@ test('a fresh Node process precompiles the saved bytecode before the first guest
     import {readFileSync} from 'node:fs';
     import {createEngine,createCodeCache} from '${new URL('../lib/index.mjs', import.meta.url)}';
     const cache = createCodeCache();
-    await cache.restore(readFileSync(0));
+    await cache.restore(readFileSync(0), {maxModules:Number(process.argv[3])});
     const before = cache.stats();
     const engine = await createEngine(readFileSync(new URL(process.argv[1])), {cache});
-    const guest = engine.run(readFileSync(new URL(process.argv[2])));
-    console.log(JSON.stringify({before, after:cache.stats(), jit:guest.jit,
-      exit:guest.exitCode, stdout:new TextDecoder().decode(guest.stdout)}));
+    const elf = readFileSync(new URL(process.argv[2]));
+    const guest = engine.run(elf), after = cache.stats();
+    const repeat = engine.run(elf);
+    console.log(JSON.stringify({before, after, again:cache.stats(), jit:guest.jit,
+      exit:guest.exitCode, stdout:new TextDecoder().decode(guest.stdout), repeat:String(repeat.x[19])}));
   `;
-  const output = execFileSync(process.execPath, ['--input-type=module','-e',script,sdkPath.href,sumPath.href],
-    {input:snapshot,encoding:'utf8',timeout:30_000});
-  const {before,after,jit,exit,stdout} = JSON.parse(output);
-  assert.equal(before.precompiled, cache.stats().entries);
-  assert.ok(before.precompiled > 0);
-  assert.equal(before.hits, 0);
-  assert.equal(after.hits, cold.jit.compiled);
-  assert.equal(after.misses, 0);
-  assert.deepEqual(jit, cold.jit);
-  assert.equal(exit, 0);
-  assert.equal(stdout, answer + '\n');
+  for (const budget of [0,1]) {
+    const output = execFileSync(process.execPath, ['--input-type=module','-e',script,sdkPath.href,sumPath.href,String(budget)],
+      {input:snapshot,encoding:'utf8',timeout:30_000});
+    const {before,after,again,jit,exit,stdout,repeat} = JSON.parse(output);
+    assert.equal(before.entries, 1);
+    assert.equal(before.resident, budget);
+    assert.equal(before.precompiled, budget);
+    assert.equal(before.hits, 0);
+    assert.equal(after.hits, budget);
+    assert.equal(after.misses, 1 - budget);
+    assert.equal(after.lazyCompiles, 1 - budget);
+    assert.equal(again.hits, after.hits + cold.jit.compiled);
+    assert.equal(again.misses, after.misses);
+    assert.deepEqual(jit, cold.jit);
+    assert.equal(exit, 0);
+    assert.equal(stdout, answer + '\n');
+    assert.equal(repeat, String(answer));
+  }
 });
 
 test('same PC and length cannot authorize a different translation, and LRU order survives restore', async () => {
@@ -157,4 +166,99 @@ test('restoration copies its input and does not race a clear or an active guest'
   assert.equal(cache.stats().entries, 1);
   assert.equal(engine.run(sub).x[19], BigInt.asUintN(64, -answer));
   assert.equal(cache.stats().hits, 1);
+});
+
+test('restore limits compilation by recency, count and bytes, including zero-work restores', async t => {
+  const cache = createCodeCache();
+  const engine = await createEngine(module,{cache});
+  const size = engine.run(sum).jit.bytes;
+  engine.run(sub);
+  engine.run(xor);
+  const snapshot = await cache.snapshot();
+  cache.clear();
+  const compile = t.mock.method(WebAssembly,'compile');
+  const budget = {maxBytes:size-1};
+  const pending = cache.restore(snapshot, budget);
+  budget.maxBytes = size*3;
+  await pending;
+  assert.equal(compile.mock.callCount(), 0);
+  assert.equal(cache.stats().resident, 0);
+  assert.equal(cache.stats().entries, 3);
+  assert.deepEqual(await cache.warmup({maxModules:0}), {modules:0,bytes:0});
+  assert.deepEqual(await cache.warmup({maxBytes:size}), {modules:1,bytes:size});
+  assert.equal(compile.mock.callCount(), 1);
+  assert.deepEqual(await cache.snapshot(), snapshot);
+  assert.equal(engine.run(xor).x[19], 1_000_000n);
+  assert.equal(cache.stats().hits, 1);
+  await cache.restore(snapshot, {maxModules:1});
+  assert.equal(cache.stats().resident, 2);
+  assert.equal(cache.stats().precompiled, 2);
+  assert.equal(compile.mock.callCount(), 2);
+  engine.run(sub);
+  assert.equal(cache.stats().hits, 2);
+  assert.equal(engine.run(sum).x[19], answer);
+  assert.equal(cache.stats().lazyCompiles, 1);
+  assert.equal(cache.stats().resident, 3);
+  assert.deepEqual(await cache.warmup(), {modules:0,bytes:0});
+  await cache.restore(snapshot);
+  assert.equal(compile.mock.callCount(), 2);
+  for (const limit of [{maxModules:-1},{maxModules:1.5},{maxModules:8193},{maxBytes:Infinity},{maxBytes:65*1024*1024}]) {
+    await assert.rejects(cache.restore(snapshot,limit), RangeError);
+    await assert.rejects(cache.warmup(limit), RangeError);
+  }
+});
+
+test('default restore bounds a larger working set to eight host compilations', async () => {
+  const cache = createCodeCache();
+  const engine = await createEngine(module,{cache});
+  const bytes = Buffer.from([0x73, 0x02, 0x14, 0x8b]);
+  for (let n = 1; n <= 10; n++) {
+    const elf = Buffer.from(sum);
+    elf.writeUInt32LE(0x91000273 + 1024*n, elf.indexOf(bytes)); // ADD X19,X19,#n
+    assert.equal(engine.run(elf).x[19], BigInt(n)*1_000_000n);
+  }
+  const snapshot = await cache.snapshot();
+  cache.clear();
+  await cache.restore(snapshot);
+  assert.equal(cache.stats().entries, 10);
+  assert.equal(cache.stats().resident, 8);
+  assert.equal(cache.stats().precompiled, 8);
+  assert.equal((await cache.warmup()).modules, 2);
+  assert.equal(cache.stats().resident, 10);
+});
+
+test('a pending warmup cannot resurrect cleared or evicted code or overwrite a guest', async () => {
+  const cache = createCodeCache({maxEntries:1});
+  const engine = await createEngine(module,{cache});
+  engine.run(sum);
+  const snapshot = await cache.snapshot();
+  for (const action of [() => cache.clear(), () => engine.run(sub), () => engine.run(sum)]) {
+    cache.clear();
+    await cache.restore(snapshot,{maxModules:0});
+    const pending = cache.warmup();
+    const overlap = cache.warmup();
+    action();
+    const after = cache.stats();
+    await assert.rejects(overlap, /already running/);
+    assert.deepEqual(await pending,{modules:0,bytes:0});
+    assert.deepEqual(cache.stats(),after);
+  }
+});
+
+test('a lazy restore validates every entry and rejects stale versions before installation', async () => {
+  const cache = createCodeCache();
+  const engine = await createEngine(module,{cache});
+  engine.run(sum);
+  const good = Buffer.from(await cache.snapshot());
+  const stale = Buffer.from(good);
+  stale.writeUInt32LE(2, 4);
+  await assert.rejects(cache.restore(stale,{maxModules:0}), /format/);
+  for (const code of [Buffer.of(1), Buffer.from([0,97,115,109,1,0,0,0])]) {
+    const frame = Buffer.concat([good.subarray(0,16), code]);
+    frame.writeUInt32LE(code.length, 12);
+    const input = Buffer.concat([frame, createHash('sha256').update(frame).digest()]);
+    await assert.rejects(cache.restore(input,{maxModules:0}), /Invalid cached Wasm|Missing JIT entry/);
+    await assert.rejects(cache.restore(input), /WebAssembly|Missing JIT entry/);
+  }
+  assert.deepEqual(await cache.snapshot(), new Uint8Array(good));
 });
