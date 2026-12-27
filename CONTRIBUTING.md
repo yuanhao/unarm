@@ -72,4 +72,15 @@ npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs candidate.pack --
 npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack --reverse
 ```
 
+To distinguish first use from repeated execution, add `--focus` to each invocation. This runs the same shell sorting and Vim substitution commands for three rounds in one guest. Use `--reverse` to run Vim first. Each command still checks all four outputs. Pair fresh boots, keep the first round separate and treat the two later rounds as repeated observations within that boot.
+
+```sh
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack --focus
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs candidate.pack --focus
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs candidate.pack --focus --reverse
+npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack --focus --reverse
+```
+
+`ms` measures elapsed time. `cpuMs` sums user and system CPU time for the host process, including workers, and can exceed elapsed time. Workers publish JIT statistics periodically, so per-job compile deltas are approximate. The final totals are collected after shutdown. Host `compileMs` measures Wasm installation. Use `bench:policy` to measure ARM64 translation separately.
+
 The runner only needs the guest for local computation. Run the separate live desktop check under the conditions in [Release checks](#release-checks).

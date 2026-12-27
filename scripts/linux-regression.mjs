@@ -7,10 +7,12 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
-const [host, image, pack, order, ...rest] = process.argv.slice(2);
-if (!pack || rest.length || (order && order !== '--reverse'))
-  throw Error('Usage: node --experimental-wasm-jspi scripts/linux-regression.mjs host/js/node.ts image.erofs kernel.pack [--reverse]');
-const reverse = order === '--reverse';
+const [host, image, pack, ...options] = process.argv.slice(2);
+if (!pack || new Set(options).size !== options.length ||
+    options.some(flag => !['--reverse', '--focus'].includes(flag)))
+  throw Error('Usage: node --experimental-wasm-jspi scripts/linux-regression.mjs host/js/node.ts image.erofs kernel.pack [--reverse] [--focus]');
+const reverse = options.includes('--reverse');
+const focus = options.includes('--focus');
 const {createKernel} = await import(pathToFileURL(resolve(host)));
 const kernel = new Uint8Array(await readFile(pack));
 const vm = await createKernel({
@@ -52,19 +54,31 @@ for i in range(64):
 PY
 git -C corpus add .
 cat corpus/*.txt >rows`);
-  if (reverse) jobs.reverse();
-  for (const [name, command, expected] of jobs) {
-    const before = vm.stats().jit;
-    const start = performance.now();
-    const actual = await sh(command);
-    const ms = performance.now() - start;
-    assert.equal(actual, expected, name);
-    const after = vm.stats().jit;
-    results.push({name, ms, compiled:after.compiled - before.compiled, compileMs:after.compileMs - before.compileMs});
+  const selected = focus ? jobs.filter(([name]) => name === 'shell-sort' || name === 'vim-edit') : jobs;
+  if (reverse) selected.reverse();
+  for (let round = 1; round <= (focus ? 3 : 1); round++) {
+    for (const [name, command, expected] of selected) {
+      const before = vm.stats().jit;
+      const cpu = process.cpuUsage();
+      const start = performance.now();
+      const actual = await sh(command);
+      const ms = performance.now() - start;
+      const usage = process.cpuUsage(cpu);
+      assert.equal(actual, expected, name);
+      const after = vm.stats().jit;
+      results.push({name, round, ms, cpuMs:(usage.user + usage.system) / 1000,
+        compiled:after.compiled - before.compiled, compileMs:after.compileMs - before.compileMs});
+    }
   }
 } finally {
   await vm.stop();
 }
-const {compiled, failed, refused} = vm.stats().jit;
+const {jit, jitCpus} = vm.stats();
+const {compiled, failed, refused} = jit;
+if (jitCpus) {
+  assert.equal(jitCpus.length, 4);
+  assert.equal(jitCpus.reduce((n, cpu) => n + cpu.compiled, 0), compiled);
+  for (const cpu of jitCpus) assert.ok(cpu.failed === 0 && cpu.refused === 0);
+}
 assert.ok(compiled > 0 && failed === 0 && refused === 0, 'Expected successful JIT compilations and zero failed/refused translations');
 console.log(JSON.stringify({reverse, compiled, failed, refused, jobs:results}));
