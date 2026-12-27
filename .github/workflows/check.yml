@@ -29,8 +29,19 @@ jobs:
           use-cache: false
       - name: Install test tools
         run: |
+          # Match the local differential reference on the hosted x86-64 runner.
+          # https://packages.debian.org/trixie/amd64/qemu-user/download
+          qemu_pkg=qemu-user_10.0.13+ds-0+deb13u1_amd64.deb
+          qemu_sha=ca6ede739327a20ae5a3498230c8a3a9a072c586e131bc6bcc1201eb1725e336
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://deb.debian.org/debian/pool/main/q/qemu/$qemu_pkg" -o "$RUNNER_TEMP/$qemu_pkg"
+          echo "$qemu_sha  $RUNNER_TEMP/$qemu_pkg" | sha256sum --check
+          dpkg-deb --fsys-tarfile "$RUNNER_TEMP/$qemu_pkg" | \
+            tar -xOf - ./usr/bin/qemu-aarch64 > "$RUNNER_TEMP/qemu-aarch64"
+          chmod 755 "$RUNNER_TEMP/qemu-aarch64"
+          "$RUNNER_TEMP/qemu-aarch64" --version
+          echo "QEMU_AARCH64=$RUNNER_TEMP/qemu-aarch64" >> "$GITHUB_ENV"
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends qemu-user
           npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
             typescript@5.9.3 @types/node@24.19.5 playwright@1.65.2 binaryen@132.0.0
           ./node_modules/.bin/playwright install --with-deps chromium

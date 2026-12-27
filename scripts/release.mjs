@@ -40,7 +40,7 @@ const tree = join(work, base);
 const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {cwd, env, stdio:'inherit'});
 const npm = (...args) => run(tree, 'npm', ...args);
 
-function regressions() {
+async function regressions() {
   npm('run','test:default');
   npm('run','test:selective');
   npm('run','test:tiers');
@@ -57,7 +57,9 @@ function regressions() {
   const cpu = spawnSync('sh', ['scripts/engine.sh','test','-j2','--summary','all', ...prefix],
     {cwd:tree, env, encoding:'utf8', maxBuffer:16*1024*1024});
   const log = cpu.stdout + cpu.stderr;
-  process.stdout.write(log);
+  // An uncaught assertion can end Node before a piped stdout has drained.
+  // Wait for the complete CPU diagnostics, including the final Zig summary.
+  await new Promise((done, fail) => process.stdout.write(log, error => error ? fail(error) : done()));
   if (cpu.error) throw cpu.error;
   assert.equal(cpu.status, 0, 'CPU tests failed');
   assert.doesNotMatch(log, /skipped a64 (qemu|wasm32)/);
@@ -87,7 +89,7 @@ try {
   writeFileSync(join(work,source), gzipSync(tar,{level:9}));
   run(work,'tar','-xzf',source);
   if (mode === 'verify') npm('run','build:release');
-  else regressions();
+  else await regressions();
   npm('pack','--loglevel','error','--pack-destination',work);
   const files = text('tar','-tzf',join(work,sdk)).split('\n');
   for (const name of ['LICENSE','LICENSE-MIT','NOTICE.md','docs/licenses/zig.txt','docs/licenses/musl.txt',
