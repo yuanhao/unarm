@@ -69,3 +69,9 @@ Keep all five files from the same build together. For a first-use check, open `u
 5. Rebuild and compare the candidate. Keep the corresponding source archive with the binaries.
 
 [CI](../.github/workflows/check.yml) runs these checks on pull requests and manual dispatch with read-only repository access. It keeps no release artifacts. Installation of test tools needs network access. The regression workloads use local fixtures. Changes affecting kernel execution also require separate [Linux application comparisons](linux-regression.md) and [desktop checks](../CONTRIBUTING.md#release-checks) on an appropriate host. Record those outcomes separately, including errors and skipped checks. CI cannot establish a full-system performance claim.
+
+## Check the reporting route
+
+For an invitation-only build, give each tester a direct way to reach the maintainer. Confirm a private reply with a harmless test message before accepting details. Follow the [reporting policy](../SECURITY.md#invited-preview-testers). Keep the recipient and all reports out of the bundle.
+
+For a public preview, verify [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) on the intended repository. Confirm that a non-maintainer can open the private advisory form and that the maintainer receives notifications. A successful build or an ordinary issue form cannot establish delivery. If using another confidential route, document and test that route before announcing it. Never send sensitive details in a public test.

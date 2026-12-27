@@ -4,8 +4,16 @@
 
 Keep suspected security issues private. Examples include unexpected access to host data, guest state leaking across runs, or a translation that bypasses a memory permission check. If you're unsure whether a bug has security implications, start privately.
 
-1. If GitHub shows **Report a vulnerability** in this repository’s Security tab, use the [private report form](https://github.com/yuanhao/unarm/security/advisories/new).
-2. If the button is missing or the form returns 404, [request a private reporting channel](https://github.com/yuanhao/unarm/issues/new?template=private-contact.yml). That request is **public**, including your GitHub username. Use the suggested title and check the box. Include no technical details, links or attachments. Wait for a maintainer to confirm a private route before sharing any details. If neither route is available, please keep the report private.
+### Invited preview testers
+
+Use the one-to-one channel where the maintainer shared the preview. Ask the maintainer to confirm the recipient and agree on a private way to share details first. A group conversation, a repository issue or a pull request can expose the report to other people. If you have no confirmed channel, keep the details offline.
+
+### GitHub reports
+
+1. If GitHub shows **Report a vulnerability** in this repository’s Security tab, use the [private report form](https://github.com/yuanhao/unarm/security/advisories/new). Confirm the repository is `yuanhao/unarm` and the page is a private advisory form before entering any details.
+2. If the form is missing and you are comfortable identifying yourself, you can [request a private reporting channel](https://github.com/yuanhao/unarm/issues/new?template=private-contact.yml). Treat that request and your GitHub username as **public**. Keep the suggested title, check the box and send no details, links or attachments. Wait for a maintainer to confirm a private route. If you prefer to stay unidentified or neither route is available, keep the report offline.
+
+### What to include
 
 In the private report, include what you expected to be isolated, what you observed, the revision, the host and runtime versions, and the affected configuration. A small synthetic example or a short sequence of ARM64 instructions is enough to start. Please omit credentials, real user data, browser profiles, guest images and memory dumps. Test only with systems and data you control.
 
