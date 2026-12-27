@@ -46,3 +46,23 @@ Progress goes to stderr. The runner writes one JSON report after all checks pass
 - Higher `mips` means higher guest throughput, as reported by the harness for the execution loop. Lower `runMs` means less time inside the complete `kwh_run` call, including CPU and guest initialization. Initial host Wasm module construction appears separately as `moduleMs` in the raw `pairs`.
 - `compiles` and `compileBytes` count guest Wasm modules and their total emitted bytes per launch. `compileMs` covers the synchronous host import, including copying bytes, Wasm compilation, instantiation, installation and the first probe call. `meanCompileUs` divides that cost by module count. The emulator's own code generation contributes to guest execution time.
 - `linearBytes` measures addressable Wasm memory after each launch. `rssBytes` samples the entire child's resident memory at that point. `peakRssKiB` is the process high-water mark since startup, so a warm sample can include an earlier peak. `pairs` also records starting RSS, initial linear memory and harness size. Review these quantities separately because reserved guest address space may never become resident.
+
+## Isolate instruction dispatch
+
+Build both arms from the same commit with the same frontend. On Node.js 24, use V8’s compilation trace separately from wall-clock measurements. The control enables all 142 pair specializations. The default keeps 36.
+
+```sh
+WORK=$(mktemp -d)
+sh scripts/engine.sh -Dkwemu-jit=true -Dunoarm-full-pairs=true --prefix "$WORK/full"
+sh scripts/engine.sh -Dkwemu-jit=true --prefix "$WORK/default"
+for arm in full default
+do
+  node --trace-wasm-compilation-times scripts/compare-stock.mjs --measure \
+    "$WORK/$arm/bin/kwemu-harness-jit.wasm" "$WORK/full/guest/a64/kbench.elf" \
+    fib interpreter > "$WORK/$arm.log" 2>&1
+  grep 'using TurboFan' "$WORK/$arm.log" | sort -nrk10 | head -3
+done
+node scripts/compare-stock.mjs "$WORK/full" "$WORK/default" > "$WORK/dispatch.json"
+```
+
+Look for the largest function compiled on this decoded workload. In the V8 trace, `bodysize` is the Wasm body size. The first number before `max/total bytes` is the peak reported by a single compiler invocation. Process RSS and guest memory are separate measurements. Function numbers and trace formatting can change with V8 or different builds. Use `dispatch.json` for throughput and cold versus warm comparisons, and repeat before drawing conclusions from a small difference.

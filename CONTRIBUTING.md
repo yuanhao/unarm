@@ -22,7 +22,7 @@ npm run build:release
 npm pack --dry-run
 ```
 
-Compare the two SDKs using the [fixed-work tests](README.md#regression-benchmarks). Record failed and refused translations. Check exact register, flag, memory, PC, event and budget agreement before interpreting timings. A skipped external comparison does not count as a pass.
+Compare the two SDKs using the [fixed-work tests](docs/engine.md#regression-benchmarks). Record failed and refused translations. Check exact register, flag, memory, PC, event and budget agreement before interpreting timings. A skipped external comparison does not count as a pass.
 
 When the Linux integration environment is available, relink **only** the CPU archive. Use the same ABI, kernel, initrd, data disk, root image and host runtime for each arm. Run the guest CPU tests first. Alternate control and candidate order on fresh guest boots. Report each workload and the median of paired differences. Investigate repeatable losses before changing defaults.
 
