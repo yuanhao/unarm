@@ -12,7 +12,9 @@
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
     "build:ir": "sh scripts/engine.sh sdk -Dunoarm-ir=true --prefix zig-out/ir && sh scripts/fixture.sh",
-    "test:ir": "sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
+    "test:ir": "npm run build:ir && sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
+    "build:selective": "sh scripts/engine.sh sdk -Dunoarm-selective=true --prefix zig-out/selective && sh scripts/fixture.sh",
+    "test:selective": "npm run build:selective && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=selective npm test && node test/compiler-fuzz.mjs zig-out/selective/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/selective/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/selective/unoarm.wasm",
     "demo": "node examples/run.mjs",
     "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
     "bench:comparisons": "node examples/measure-comparisons.mjs",
@@ -26,6 +28,7 @@
     "bench:decoded": "node examples/measure-decoded.mjs",
     "bench:translations": "sh scripts/measure-translations.sh",
     "bench:warmup": "sh scripts/measure-trace-warmup.sh",
+    "bench:policy": "sh scripts/measure-codegen.sh --policy",
     "bench:compiler": "sh scripts/measure-codegen.sh",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",

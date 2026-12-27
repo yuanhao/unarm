@@ -95,24 +95,47 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The SDK and unkernel libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. The new [UnoARM pipeline](src/a64/compiler/pipeline.zig) is an opt-in preview. It reduced emitted code size on our fixed inputs, but translation took longer and some Linux applications slowed down.
+The SDK and unkernel libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. Two optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
 
-Build both SDKs side by side with Zig 0.16.0 and Node 24.
+| Compiler | Build | Output |
+| --- | --- | --- |
+| Release | `npm run build` | `zig-out/unoarm.wasm` |
+| Full IR | `npm run build:ir` | `zig-out/ir/unoarm.wasm` |
+| Selective IR | `npm run build:selective` | `zig-out/selective/unoarm.wasm` |
+
+The package and offline demo use the release SDK. Pass the bytes of either optional SDK to `createEngine` to try it. All three builds can coexist in one checkout.
+
+### Selective compilation
+
+The [policy](src/a64/compiler/policy.zig) runs when the JIT has already chosen a block for compilation. It chooses how to translate instructions inside that block. It uses decoded operations and operands, with no knowledge of the application, URL or process.
+
+1. Reuse the integer optimizer's scan of up to twelve operations. Inspect the next operation for a likely constant test, a comparison such as `CMP X5, X5`, or a select, multiply or bitfield that can share a value with its neighbor.
+2. Send promising sequences to the [IR pipeline](src/a64/compiler/pipeline.zig). The lifter and optimizer independently check every transformation. An incorrect cost estimate can miss a saving or spend extra translation time.
+3. For the remaining runs, emit simple independent pairs directly and keep the release optimizer for dependent integer runs. Isolated instructions use the normal emitter. In selective builds, common zero extensions use Wasm's `i32.wrap_i64` and `i64.extend_i32_u` directly.
+
+For example, `CMP X5, X5` makes the following equality branch predictable. Comparing X5 with X6 normally needs both runtime inputs. Compare the decisions with these commands.
+
+```sh
+zig build inspect-ir -Dunoarm-selective=true -- eb0500bf 54000040
+zig build inspect-ir -Dunoarm-selective=true -- eb0600bf 54000040
+```
+
+Both preview test commands rebuild the corresponding SDK first. Run them alongside the release control.
 
 ```sh
 npm run build
-npm run build:ir
 npm run test:ir
+npm run test:selective
 node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/selective/unoarm.wasm
+npm run bench:policy
 ```
 
-The preview uses `-Dunoarm-ir=true` and writes `zig-out/ir/unoarm.wasm`. The package and offline demo use `zig-out/unoarm.wasm`. To try the preview in your own program, pass the bytes of the preview file to `createEngine`.
-
-The preview tracks both register values and condition flags. A comparison can determine which input a conditional select uses and which edge a branch takes. The interpreter and CPU ABI remain independent of these decisions.
+In Zig, `-Dunoarm-selective=true` enables IR and the policy together. For full IR use `-Dunoarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
 
 ### Inspect a compilation
 
-The inspector always uses the preview's decoder, intermediate representation (IR) and optimization passes, regardless of which SDK you built. It does not execute the words or require a guest image.
+The inspector defaults to full IR, regardless of the installed SDK. Add `-Dunoarm-selective=true` to see which instructions take each path. It does not execute the words or require a guest image.
 
 ```sh
 zig build inspect-ir -- 12800000 3100041f 9a820023 54000042
@@ -143,7 +166,7 @@ A window holds up to twelve integer operations and one conditional exit. Support
 
 Memory operations, system registers, vector instructions, helpers and other unsupported operations end a window. Every register and the flags remain observable on exit. The backend uses the existing lazy flag emitter for unknown arithmetic results. Even a proven branch must preserve interrupt polls, instruction charges, code validity and precise side exits. No guest values flow across an independently enterable region member. The original decoded operations stay immutable.
 
-The compiler shares kwemu's decoder, register layout, region builder and Wasm runtime. The reference interpreter continues to provide an independent oracle. For a comparison with all window optimizations disabled, use `-Dunoarm-optimize=false` without `-Dunoarm-ir=true`. The release control is documented in [CONTRIBUTING.md](CONTRIBUTING.md#release-checks).
+The compiler shares kwemu's decoder, register layout, region builder and Wasm runtime. The reference interpreter continues to provide an independent oracle. For a comparison with all window optimizations disabled, use `-Dunoarm-optimize=false` with both IR options off. The release control is documented in [CONTRIBUTING.md](CONTRIBUTING.md#release-checks).
 
 In a learned region with several indirect branch sites, a shared sequence of full-width PC comparisons can replace separate target lists. Each matching address branches to the ordinary checked entry. A miss returns to the host dispatcher. Hints predict a target but cannot authorize a transfer. Regions in the v2 format and the nested path layout keep their existing dispatch strategy.
 
@@ -170,7 +193,9 @@ The optional `-Dunoarm-compact=true` selector combines consecutive immediate ope
 
 Run `npm run bench:compiler` for the integer fixture or `npm run bench:compiler -- /path/to/arm64.elf` for up to 256 aligned locations in executable segments. Add a second argument pointing to a JSON array of numeric, four-byte-aligned ELF file offsets to sample specific sites. With that list, the probe excludes sites outside whole 4 KiB executable pages. With the fixture it zero-pads partial pages. Use trusted ELF inputs and locally built translators.
 
-The probe compares the per-instruction emitter, the default optimizer, the compact selector and the IR preview. It checks the original instruction guards, validates generated Wasm and reports byte counts and median time over ten alternating trials after two warm-ups. Each trial copies and translates the sampled pages twenty times. The probe never executes the sampled guest code. The timings include buffer copies and exclude Wasm validation, engine compilation and guest execution.
+Use `npm run bench:policy` with the same arguments to compare the release optimizer, full IR and selective IR. The `smaller`, `larger` and `changed` counts compare each row with the first. The `pairedPct` field is the median percentage change in translation time within each trial against that first row. Negative values mean faster translation.
+
+The full `bench:compiler` probe includes the per-instruction emitter as the first row and also measures compact selection. It checks the original instruction guards, validates generated Wasm and reports byte counts and median time over ten alternating trials after two warm-ups. Each trial copies and translates the sampled pages twenty times. The probe never executes the sampled guest code. The timings include buffer copies and exclude Wasm validation, engine compilation and guest execution.
 
 ## Cross-CPU instruction cache
 
@@ -224,7 +249,7 @@ kernel/build.sh kernel
 kernel/build.sh smp
 ```
 
-To test the preview, run `sh scripts/unkernel.sh "$kernel" --ir` from UnoARM and set both variables to the paths it prints before building the kernel. These archives live under `zig-out/ir/up` and `zig-out/ir/smp`, separate from the release archives.
+For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective` and `zig-out/ir`, separate from the release archives.
 
 The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 

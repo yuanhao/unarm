@@ -5,12 +5,15 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
 out="$root/zig-out"
-ir=false
+compiler=-Dunoarm-ir=false
 if [ "$#" -eq 2 ] && [ "$2" = --ir ]; then
-  ir=true
+  compiler=-Dunoarm-ir=true
   out="$out/ir"
+elif [ "$#" -eq 2 ] && [ "$2" = --selective ]; then
+  compiler=-Dunoarm-selective=true
+  out="$out/selective"
 elif [ "$#" -ne 1 ]; then
-  echo 'usage: sh scripts/unkernel.sh /path/to/unkernel [--ir]' >&2
+  echo 'usage: sh scripts/unkernel.sh /path/to/unkernel [--ir|--selective]' >&2
   exit 2
 fi
 kernel=$(CDPATH= cd -- "$1" && pwd -P)
@@ -22,7 +25,7 @@ fi
 for target in up smp; do
   atomics=false
   if [ "$target" = smp ]; then atomics=true; fi
-  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-interactive=true -Dkwemu-atomics="$atomics" -Dunoarm-ir="$ir" --prefix "$out/$target"
+  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-interactive=true -Dkwemu-atomics="$atomics" "$compiler" --prefix "$out/$target"
   test -s "$out/$target/lib/libkwemu.a"
 done
 printf 'KWEMU=%s\nKWEMU_SMP=%s\n' "$out/up/lib/libkwemu.a" "$out/smp/lib/libkwemu.a"

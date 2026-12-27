@@ -34,15 +34,17 @@ The live site and Linux image are external integration checks. Keep the build, r
 
 Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
 
-The default SDK uses the release optimizer. Check both versions before making a change to the preview. From the same checkout, build the preview in its own output directory and test it explicitly.
+The default SDK uses the release optimizer. Use separate outputs for the release optimizer, full IR and selective IR. Both preview test commands rebuild the SDK before testing its output.
 
 ```sh
 npm run build
 npm test
-npm run build:ir
 npm run test:ir
 npm run test:compiler-fuzz -- --traps zig-out/ir/unoarm.wasm
 npm run test:cpu -- -Dunoarm-ir=true
+npm run test:selective
+npm run test:cpu -- -Dunoarm-selective=true
+npm run bench:policy
 node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/unoarm.wasm
 ```
 
@@ -52,6 +54,10 @@ node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/uno
 npm run test:compiler-fuzz
 npm run test:compiler-fuzz -- --traps
 ```
+
+`test:selective` runs the focused compiler suite, SDK tests, both seeded suites and [boundary checks](test/compiler-boundaries.mjs). The boundary checks sweep W/X aliases, budget and resume points, faults, all 16 conditions and prefixes around the 12-value window limit. To run a quick check with another SDK, use `node test/compiler-boundaries.mjs --smoke path/to/unoarm.wasm`.
+
+When changing [selection](src/a64/compiler/policy.zig), add direct decision tests in [compiler/tests.zig](src/a64/compiler/tests.zig) and exercise the selected and rejected cases against the interpreter. Keep decisions independent of application identity. Compare identical ELF offsets with `npm run bench:policy -- program.elf offsets.json` before running the Linux and desktop checks. A smaller module alone does not establish a speedup.
 
 Use the reported `caseSeed` with `SEED=<caseSeed> PROGRAMS=1` for one failing case. To reproduce prior code replacements, use the original `seed` and reported `programs` count. Keep the same trap setting.
 

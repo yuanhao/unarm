@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import {readFileSync as read} from 'node:fs';
 
-const [path, list] = process.argv.slice(2);
-if (!path || process.argv.length > 4) throw Error('Usage: npm run bench:compiler -- program.elf [offsets.json]');
+const policy = process.argv[2] === '--policy';
+const [path, list, ...rest] = process.argv.slice(policy ? 3 : 2);
+if (!path || rest.length) throw Error('Usage: npm run bench:compiler -- program.elf [offsets.json]');
 const elf = read(path);
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const u64 = at => {
@@ -78,7 +79,8 @@ function translator(tag) {
   const guard = () => new Uint32Array(r.memory.buffer, Number(r.guardWords()), Number(r.guardLength())).slice();
   return {tag, emit, guard, bytes:0, translated:0, smaller:0, larger:0, changed:0, ms:[]};
 }
-const rows = ['baseline','opt','compact','ir'].map(translator);
+const modes = policy ? ['opt','ir','selective'] : ['baseline','opt','compact','ir','selective'];
+const rows = modes.map(translator);
 for (const probe of probes) {
   let original, words;
   for (const row of rows) {
@@ -108,8 +110,13 @@ for (let round = 0; round < 12; round++) {
     if (round >= 2) row.ms.push(+elapsed.toFixed(3));
   }
 }
+function median(samples) {
+  const times = [...samples].sort((a,b) => a-b);
+  const mid = times.length / 2;
+  return (times[mid - 1] + times[mid]) / 2;
+}
 for (const row of rows) {
-  const times = [...row.ms].sort((a,b) => a-b);
-  row.medianMs = (times[4] + times[5]) / 2;
+  row.medianMs = median(row.ms);
+  row.pairedPct = median(row.ms.map((ms, i) => 100 * (ms / rows[0].ms[i] - 1)));
 }
 console.log(JSON.stringify({pages:pages.size, sites:probes.length, excluded:offsets.length-probes.length, iterations, rows}));

@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from './window-replay.mjs';
 import {alias, compareScan, dispatchRing, fault, fixedRing, loop, mixedRing, syscall, spanLoop, transferRing} from './replay-fixtures.mjs';
+import {sdkPath} from './sdk-path.mjs';
 
-const sdk = process.env.UNOARM_TEST_IR === '1' ? '../zig-out/ir/unoarm.wasm' : '../zig-out/unoarm.wasm';
-const module = await WebAssembly.compile(await readFile(new URL(sdk, import.meta.url)));
+const module = await WebAssembly.compile(await readFile(sdkPath));
 
 for (const mode of ['reference', 'decoded', 'jit']) {
   test(mode + ' reproduces page aliases, faults, system calls and exact budgets', () => {

@@ -3,10 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {sdkPath} from './sdk-path.mjs';
 import {createEngine} from '../lib/index.mjs';
 
 const read = file => readFile(new URL('../zig-out/' + file, import.meta.url));
-const wasm = await read(process.env.UNOARM_TEST_IR === '1' ? 'ir/unoarm.wasm' : 'unoarm.wasm');
+const wasm = await readFile(sdkPath);
 const engine = await createEngine(wasm);
 const sum = await read('sum.elf');
 const answer = 500000500000n;
