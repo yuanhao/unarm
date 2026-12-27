@@ -16,11 +16,14 @@ UnARM is an ARM64 CPU emulator and WebAssembly compiler for browsers and Node.js
 
 ## Try the debugger
 
-Open `unarm.html` in desktop Chrome or Chromium. The [release files](https://github.com/yuanhao/unarm/releases) are versioned. Look for **0.2.0-rc.3**. If that build is unavailable, [build from source](#build-from-source). The standalone HTML includes the CPU, five example programs and the license notices. It works offline.
+Open the **0.2.0-rc.4** copy of `unarm.html` in desktop Chrome or Chromium. Use the file from your preview bundle. If the matching version is missing from [Releases](https://github.com/yuanhao/unarm/releases), [build from source](#build-from-source). The standalone HTML includes the CPU, five examples and license notices. It works offline.
 
-1. In **Countdown**, click the first `strb` to set a breakpoint. Choose **Run**.
-2. Choose **Step**. The first byte in **Memory** changes from `00` to `35`, as shown above.
-3. Choose **Back**, then **Clear 1 stop** and **Run**. The console prints `54321` after 33 instructions.
+1. In **Countdown**, click the first `strb` on line five. Choose **Run**. Execution stops before the store, after four instructions. The first memory byte at `sp` is `00`.
+2. Choose **Step**. The first byte becomes `35`, the hexadecimal code for the character `5`. The console is still empty.
+3. Choose **Back**. The byte returns to `00`. Choose **Clear 1 stop** and **Save replay** to download `unarm-4.json`.
+4. Choose **Run**. After 33 instructions the console shows `54321`. Choose **Restore** and open your saved file. **Replay verified** takes you back to instruction four.
+
+Use your own replay with the same executable and inputs. See [how replay works](docs/debugger.md).
 
 ## Build from source
 
@@ -50,7 +53,7 @@ The standalone runner supports one little-endian AArch64 ELF and a [subset of Li
 
 ## Install the SDK
 
-Use the **developer preview** tarball for this version or create one in the checkout. The install command below uses a local file. No registry package is required. If you used an earlier build, see [migration notes](CHANGELOG.md#migrating-from-unoarm).
+With Node.js 24, install the local **developer preview** tarball from the bundle. You can skip the build and pack commands if you already have the tarball. No registry package is required. If you used an earlier build, see [migration notes](CHANGELOG.md#migrating-from-unoarm).
 
 ```sh
 npm run build:release
@@ -60,7 +63,7 @@ npm pack
 From your Node.js project, install the local package. The CLI with no arguments runs the [assembly sum](examples/sum.S) and prints `500000500000`.
 
 ```sh
-npm install /path/to/unarm-0.2.0-rc.3.tgz
+npm install /path/to/unarm-0.2.0-rc.4.tgz
 npx --no-install unarm
 ```
 

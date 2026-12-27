@@ -1,6 +1,6 @@
 .{
     .name = .unarm,
-    .version = "0.2.0-rc.3",
+    .version = "0.2.0-rc.4",
     .fingerprint = 0x4bf6bf14bd572cac,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{},

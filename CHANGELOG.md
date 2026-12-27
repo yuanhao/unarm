@@ -1,8 +1,14 @@
 # UnARM release notes
 
-## 0.2.0-rc.3 · Developer preview
+## 0.2.0-rc.4 · Developer preview
 
 Run a trusted static ARM64 Linux executable in a desktop browser or Node.js 24. Try [rewinding a store](README.md#try-the-debugger), then [embed the engine](docs/sdk.md) in a project.
+
+### Changes since RC3
+
+- ABI 7 shared-memory builds now specialize 64 common ARM64 instruction pairs. Extra reuse of register inputs and checked addresses across blocks is opt-in with `-Dunarm-region-reuse=true`. These changes address the Git and Python regressions in the Linux integration. The standalone SDK retains its 36-pair policy.
+- [Linux comparisons](docs/linux-regression.md) support `--git-python` to repeat both workloads in alternating kernel order. The release checks also exercise the shared-memory compiler.
+- [The debugger walkthrough](README.md#try-the-debugger) now shows how to save a checkpoint, finish a program and verify the replay.
 
 ### Changes since 0.1.0
 

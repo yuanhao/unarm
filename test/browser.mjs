@@ -42,18 +42,31 @@ try {
   await click('#code button:nth-child(5)');
   await click('#run');
   await wait('status', 'Breakpoint');
+  // Follow the README at the byte level. The address and ASCII preview
+  // are separate elements in each memory row.
+  const checkStore = async (index, byte) => {
+    assert.equal(await page.textContent('#index'), index);
+    assert.equal(await page.inputValue('#address'), 'sp');
+    const bytes = await page.locator('#memory > div').first().evaluate(
+      row => row.querySelector('span').nextSibling.textContent.split(' '));
+    assert.equal(bytes[0], byte);
+    assert.equal(await page.textContent('#console'), '');
+  };
+  await checkStore('4', '00');
   await click('#step');
-  assert.match(await page.textContent('#memory'), /35 /);
+  await checkStore('5', '35');
   await click('#back');
-  await wait('index', '4');
+  await checkStore('4', '00');
   await click('#clear');
   const [file] = await Promise.all([page.waitForEvent('download'), click('#save')]);
   assert.equal(file.suggestedFilename(), 'unarm-4.json');
   await click('#run');
   await wait('status', 'Exit 0');
+  assert.equal(await page.textContent('#index'), '33');
   assert.equal(await page.textContent('#console'), '54321\n');
   await page.setInputFiles('#record', await file.path());
   await wait('status', 'Replay verified');
+  await checkStore('4', '00');
   await page.locator('#track').evaluate(t => {
     t.value = '1';
     t.dispatchEvent(new Event('change'));
