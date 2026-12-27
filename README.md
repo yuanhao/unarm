@@ -2,16 +2,21 @@
 
 **UnoARM makes ARM64 a browser runtime.** Run a static Linux executable, set a breakpoint on a real instruction and rewind a store to see which bytes changed. The same JavaScript and TypeScript SDK works in Node.js and browser workers.
 
-[Open the debugger](https://yuanhao.github.io/unoarm/) · [Download an offline copy](https://github.com/yuanhao/unoarm/releases/download/v0.1.0/unoarm.html) · [Debug a program](docs/debugger.md) · [Run a Linux CLI](docs/linux.md) · [Inspect the compiler](#aarch64-optimizing-compiler)
+[Build from source](#build-from-source) · [Debug a program](docs/debugger.md) · [Run a Linux CLI](docs/linux.md) · [Inspect the compiler](#aarch64-optimizing-compiler)
 
 UnoARM is an independent distribution built on [kwemu from unkernel](https://github.com/pithings/unkernel). It keeps the original interpreter as a correctness reference and adds its own [optimizing compiler](src/a64/compiler), execution policies, deterministic debugger and standalone SDK. See [NOTICE.md](NOTICE.md) for attribution.
 
 ## Install the SDK
 
-The [GitHub release](https://github.com/yuanhao/unoarm/releases/tag/v0.1.0) contains an installable npm tarball with the default engine, optional selective compiler, types, examples, build scripts and source. No native addon or runtime dependencies are required. Use Node.js 24.
+For this private development version, use a local checkout with Node.js 24 and Zig 0.16.0. Build the package in the checkout, then install the resulting tarball in the consuming project. The installed SDK has no runtime dependencies.
 
 ```sh
-npm install https://github.com/yuanhao/unoarm/releases/download/v0.1.0/unoarm-0.1.0.tgz
+# In the UnoARM checkout
+npm run build:release
+npm pack
+
+# In the consuming project
+npm install /path/to/unoarm/unoarm-0.1.0.tgz
 npx --no-install unoarm
 ```
 
@@ -33,7 +38,7 @@ console.log(finished.exitCode); // 0
 console.log(new TextDecoder().decode(guest.output().stdout));
 ```
 
-Use `unoarm/selective.wasm` to try the optional IR compiler with the same API. For breakpoints and reverse execution, import `createDebugger` from `unoarm/debugger`. The [debugger guide](docs/debugger.md) includes a complete example.
+Use `unoarm/selective.wasm` to try the broader selective policy with the same API. For breakpoints and reverse execution, import `createDebugger` from `unoarm/debugger`. The [debugger guide](docs/debugger.md) includes a complete example.
 
 In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Array to `load`. Use a worker to keep the page responsive. [The example worker](examples/worker.mjs) shows how to start a guest and send snapshots back to the page.
 
@@ -110,18 +115,25 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The default SDK and ABI 7 libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. The optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
+The SDK and ABI 7 libraries built from this checkout use UnoARM’s [proof-based compiler](src/a64/compiler/proven.zig) by default. It runs inside the existing JIT and uses an [intermediate representation (IR)](src/a64/compiler/ir.zig) to reason about registers and condition flags. The older v0.1.0 archives still use the [build 422 integer optimizer](src/a64/jit/optimizer.zig).
+
+The compiler checks the boundary of each integer run for a value, select or branch it might simplify. It analyzes at most twelve values and one conditional exit. It emits IR only when analysis resolves a branch or simplifies the operation at the boundary. For example, `CMP X5, X5` makes the following equality branch predictable. With `CMP X5, X6`, both inputs usually remain unknown. A failed proof leaves the emitter untouched so the integer optimizer or ordinary instruction emitter can handle the original instructions.
+
+The default keeps the build 422 handling of 32-bit results. The Wasm emitter uses short encodings and assigns scalar locals in order of first use. A short function using a high-numbered register can declare just the scalar locals it touches. Function parameters and the vector and 32-bit scratch ranges stay fixed. A function using a later range still fills the preceding groups. The mapping resets at each function boundary.
+
+The compiler also replaces adjacent `local.set` and `local.get` of the same short local with `local.tee` when the emitter recorded the exact end of the store. It leaves JIT admission, the CPU ABI, guard checks and worker sharing settings unchanged. The decision uses only decoded instructions and operands.
 
 | Compiler | Build | Output |
 | --- | --- | --- |
-| Release | `npm run build` | `zig-out/unoarm.wasm` |
+| Default | `npm run build` | `zig-out/unoarm.wasm` |
+| Build 422 integer policy | `npm run build:control` | `zig-out/integer-control/unoarm.wasm` |
 | Full IR | `npm run build:ir` | `zig-out/ir/unoarm.wasm` |
 | Selective IR | `npm run build:selective` | `zig-out/selective/unoarm.wasm` |
 | Selective IR with CPU sharing | `npm run build:multicore` | `zig-out/multicore/unoarm.wasm` |
 
-The package and offline demo use the release SDK. Pass the bytes of any optional SDK to `createEngine` to try it. All builds can coexist in one checkout.
+New local packages and the offline demo use the default SDK. Pass the bytes of any optional SDK to `createEngine` to try it. All builds can coexist in one checkout.
 
-### Selective compilation
+### Optional selective compilation
 
 The [policy](src/a64/compiler/policy.zig) runs when the JIT has already chosen a block for compilation. It chooses how to translate instructions inside that block. It uses decoded operations and operands, with no knowledge of the application, URL or process.
 
@@ -129,7 +141,7 @@ The [policy](src/a64/compiler/policy.zig) runs when the JIT has already chosen a
 2. Send promising sequences to the [IR pipeline](src/a64/compiler/pipeline.zig). The lifter and optimizer independently check every transformation. An incorrect cost estimate can miss a saving or spend extra translation time.
 3. For the remaining runs, emit simple independent pairs directly and keep the release optimizer for dependent integer runs. Isolated instructions use the normal emitter. In selective builds, common zero extensions use Wasm's `i32.wrap_i64` and `i64.extend_i32_u` directly.
 
-The selective backend batches short local indices, constants and memory operands into a single checked write. When a `local.set` with a one-byte index is immediately followed by `local.get` of the same local, it emits `local.tee` at the recorded instruction boundary. This works across instruction families without scanning previously emitted bytes. The release optimizer and full IR keep their original backends.
+The default and selective backends batch short local indices, constants and memory operands into a single checked write. Both support local forwarding. Only the default packs scalar locals. The integer control and full IR keep their original backends.
 
 For simple multiplies the direct path skips the zero addend. A negated product still needs subtraction from zero. Logical instructions that write both the result and condition flags can share one stack value. The W form clears the high word before storing the destination and shifting the result for flag evaluation.
 
@@ -140,18 +152,20 @@ zig build inspect-ir -Dunoarm-selective=true -- eb0500bf 54000040
 zig build inspect-ir -Dunoarm-selective=true -- eb0600bf 54000040
 ```
 
-Both preview test commands rebuild the corresponding SDK first. Run them alongside the release control.
+Compare generated code and final state against the integer control. The preview tests rebuild their respective SDKs.
 
 ```sh
 npm run build
+npm run build:control
+node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates
 npm run test:ir
 npm run test:selective
-node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/unoarm.wasm
-node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/selective/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/ir/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/selective/unoarm.wasm
 npm run bench:policy
 ```
 
-In Zig, `-Dunoarm-selective=true` enables IR and the policy together. For full IR use `-Dunoarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
+Use `-Dunoarm-ir=false` to restore the build 422 policy. Passing `-Dunoarm-selective=false` alone also selects that policy. Passing `-Dunoarm-compact=true` alone selects the earlier compact experiment. Leave these flags unset for the default. In Zig, `-Dunoarm-selective=true` enables IR and the policy together. For full IR use `-Dunoarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
 
 ### Reuse translations across CPU workers
 
@@ -163,18 +177,18 @@ While compilation is in progress, another CPU can change guest mappings. The sha
 
 A v1 region records the byte offsets of its block index, op guard and generation load. A receiving CPU can bind another way of the same block set if every encoding still fits. Otherwise it emits locally. V2 requires identical block indices. After local tenure, the CPU writes the full op numbers and runs the normal page generation, invalidation, permission, interrupt and budget checks. No cache claim spans a host call.
 
-Build the SDK with `npm run build:multicore` or run `npm run test:multicore`. This SDK exercises multiple CPU contexts within one Wasm instance. Separate calls to `createEngine` have independent memory. For concurrent workers, build the shared-memory kernel archive with `sh scripts/unkernel.sh "$kernel" --multicore`. It enables selective IR in both archives and adds `-Dunoarm-multicore=true` only to SMP. The release build remains the default.
+Build the SDK with `npm run build:multicore` or run `npm run test:multicore`. This SDK exercises multiple CPU contexts within one Wasm instance. Separate calls to `createEngine` have independent memory. For concurrent workers, build the shared-memory kernel archive with `sh scripts/unkernel.sh "$kernel" --multicore`. It enables selective IR in both archives and adds `-Dunoarm-multicore=true` only to SMP. Sharing remains opt-in.
 
 ### Inspect a compilation
 
-The inspector defaults to full IR, regardless of the installed SDK. Add `-Dunoarm-selective=true` to see which instructions take each path. It does not execute the words or require a guest image.
+The inspector follows the same proof checks as the default compiler. Pass `-Dunoarm-ir=true` for full IR, `-Dunoarm-selective=true` for the heuristic policy or `-Dunoarm-ir=false` for the integer control. It does not execute the words or require a guest image.
 
 ```sh
 zig build inspect-ir -- 12800000 3100041f 9a820023 54000042
 ```
 
 ```text
-window +0000  4 guest instructions
+proven IR  window +0000  4 guest instructions
 +0000 12800000  movi -> x0 = literal 0xffffffff
 +0004 3100041f  adds_i -> NZCV = 0110
 +0008 9a820023  csel -> x3 = copy x1
@@ -190,7 +204,7 @@ zig build inspect-ir -- d2800421 1ac12002 36000042
 ```
 
 ```text
-window +0000  3 guest instructions
+proven IR  window +0000  3 guest instructions
 +0000 d2800421  movi -> x1 = literal 0x21
 +0004 1ac12002  lslv -> x2 = lsl x0, 0x1 (W)
 +0008 36000042  tbz -> taken
@@ -210,7 +224,7 @@ The inspector treats its arguments as a linear sequence at PC zero. Each word mu
 | [Prove bit tests](src/a64/compiler/known_bits.zig) | Track which bits must or may be set when a zero or bit test remains unresolved. |
 | [Emit](src/a64/compiler/wasm.zig) | Select Wasm operations, forward consecutive values on the operand stack and route exits through checked runtime transfers. |
 
-A window holds up to twelve integer operations and one conditional exit. An isolated instruction uses the usual per-instruction emitter. Both IR variants support moves, immediate and unshifted arithmetic and logic, common flag producers and the CSEL family. They also handle these operations.
+A window holds up to twelve integer operations and one conditional exit. An isolated instruction uses the usual per-instruction emitter. The IR supports moves, immediate and unshifted arithmetic and logic, common flag producers and the CSEL family. It also handles the following operations.
 
 - Register shifts and rotates (`LSLV`, `LSRV`, `ASRV`, `RORV`), bitfield extracts and inserts (`UBFM`, `SBFM`, `BFM`) and two-register extraction (`EXTR`). Extracting from two copies of a register becomes a rotate.
 - Multiply, multiply-add and multiply-subtract, including signed and unsigned widening forms. The compiler tracks the accumulator and both factors independently. A later write to any of them invalidates the previous expression. Multiplication by a known power of two can become a shift.
@@ -247,7 +261,7 @@ The optional `-Dunoarm-compact=true` selector combines consecutive immediate ope
 
 Run `npm run bench:compiler` for the integer fixture or `npm run bench:compiler -- /path/to/arm64.elf` for up to 256 aligned locations in executable segments. Add a second argument pointing to a JSON array of numeric, four-byte-aligned ELF file offsets to sample specific sites. With that list, the probe excludes sites outside whole 4 KiB executable pages. With the fixture it zero-pads partial pages. Use trusted ELF inputs and locally built translators.
 
-Use `npm run bench:policy` with the same arguments to compare the release optimizer, full IR and selective IR. The `smaller`, `larger` and `changed` counts compare each row with the first. The `pairedPct` field is the median percentage change in translation time within each trial against that first row. Negative values mean faster translation.
+Use `npm run bench:policy` with the same arguments to compare the build 422 integer policy, default compiler, full IR and selective IR. The `smaller`, `larger` and `changed` counts compare each row with the first. The `pairedPct` field is the median percentage change in translation time within each trial against that first row. Negative values mean faster translation.
 
 The full `bench:compiler` probe includes the per-instruction emitter as the first row and also measures compact selection. It checks the original instruction guards, validates generated Wasm and reports byte counts and median time over ten alternating trials after two warm-ups. Each trial copies and translates the sampled pages twenty times. The probe never executes the sampled guest code. The timings include buffer copies and exclude Wasm validation, engine compilation and guest execution.
 
@@ -305,13 +319,13 @@ kernel/build.sh kernel
 kernel/build.sh smp
 ```
 
-For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective`, `zig-out/ir` and `zig-out/multicore`, separate from the release archives.
+Use `sh scripts/unkernel.sh "$kernel" --control` for a build 422 policy comparison in `zig-out/integer-control`. For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective`, `zig-out/ir` and `zig-out/multicore`, separate from the release archives.
 
 The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 
 ## Regression benchmarks
 
-See [the release checks](CONTRIBUTING.md#release-checks) for the application tests and the build 422 control.
+See [the release checks](CONTRIBUTING.md#release-checks) and [paired Linux benchmarks](docs/linux-regression.md) for running the application tests against build 422.
 
 ### Replay identical ARM64 work
 

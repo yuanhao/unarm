@@ -184,14 +184,20 @@ pub fn prepareRegisters(e: *Emit) void {
 /// A followed conditional exit can skip bytes even on the continuing path.
 pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
     const options = @import("kwemu_options");
-    if (!options.unoarm_ir or options.selective_ir) {
+    if (!options.unoarm_ir or options.selective_ir or options.proven_ir) {
         const opt = @import("optimizer.zig");
         var pc = b.pc;
         var k: usize = 0;
         while (k < all.len) {
             const n = opt.window(all[k..]);
-            if (options.selective_ir and @import("../compiler/policy.zig").choose(all[k..], n) != .fallback) {
-                const used = @import("../compiler/pipeline.zig").compile(e, all[k..], .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop });
+            if (options.proven_ir or options.selective_ir) {
+                const at = At{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
+                const used = if (options.proven_ir)
+                    @import("../compiler/proven.zig").compile(e, all[k..], n, at)
+                else if (@import("../compiler/policy.zig").choose(all[k..], n) != .fallback)
+                    @import("../compiler/pipeline.zig").compile(e, all[k..], at)
+                else
+                    0;
                 if (used != 0) {
                     const last = k + used - 1;
                     pc = nextPc(all[last], pc +% (used - 1) * 4);
@@ -351,6 +357,7 @@ pub const l_code = cm.l_code;
 pub const l_va = cm.l_va;
 pub const l_e = cm.l_e;
 pub const l_region = cm.l_region;
+pub const packed_i64_end = cm.l_vbase;
 
 // Only mutate the owning cache entry. The compiler also accepts views
 // copied onto the stack, which need no update to the cache metadata.
@@ -516,7 +523,8 @@ pub fn helperCount(e: *Emit, use: Use) u32 {
 /// emitted (up to the highest local it uses, `Emit.top`; a group may be
 /// empty).
 pub fn locals(e: *Emit, region: bool) void {
-    _ = region; // the region locals are among the first (common.zig)
+    _ = region;
+    e.startLocals();
     e.op(if (e.simd) 0x03 else 0x01);
     e.x.locals_at = e.reserve();
     e.op(W.i64_t);

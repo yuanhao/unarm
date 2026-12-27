@@ -68,9 +68,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const path_engine = @import("path.zig");
 const options = @import("kwemu_options");
-// Reuse the compact backend's local forwarding and short encodings in
-// selective mode, independently of its integer window optimizations.
-const forward_locals = options.compact_a64 or options.selective_ir;
+// Both IR policies can use the compact backend's local forwarding
+// independently of its integer window optimizations.
+const forward_locals = options.compact_a64 or options.selective_ir or options.proven_ir;
 const short_encoding = path_engine.selective or forward_locals;
 const kwemu = @import("kwemu.zig");
 const core = @import("../cpu/core.zig");
@@ -1305,6 +1305,8 @@ fn addMember(rg: *Region, i: u32) void {
 ///                               code, a data address and its TLB entry
 ///   l_region                    first of `n_region_locals` i64 locals,
 ///                               declared by `locals` when `region`
+///   packed_i64_end (optional)   exclusive end of the i64 locals that can
+///                               be renumbered, starting after the parameters
 ///   ops(cpu, b) []const Op      b's ops (b.n of them, terminator last)
 ///   slots(b) u32                op-arena slots b uses (ops and anything
 ///                               the ISA keeps after them; `tenure`)
@@ -1345,6 +1347,16 @@ pub fn Jit(comptime I: type) type {
     return struct {
         const Op = I.Op;
         const Use = I.Use;
+        const packed_end = if (options.proven_ir and @hasDecl(I, "packed_i64_end")) I.packed_i64_end else 0;
+        const LocalMap = if (packed_end == 0) struct {} else struct {
+            // Zero means unseen. The parameters (0..3) never move.
+            slots: [packed_end]u8 = undefined,
+            next: u8 = 0,
+
+            comptime {
+                std.debug.assert(packed_end > l_jl + 1 and packed_end <= 128);
+            }
+        };
 
         pub const Emit = struct {
             buf: *[buf_size]u8,
@@ -1352,6 +1364,7 @@ pub fn Jit(comptime I: type) type {
             // After a local.set of a one-byte local, remember the exact
             // byte boundary. Arbitrary intervening instructions invalidate it.
             set_end: usize = 0,
+            local_map: LocalMap = .{},
             ok: bool = true,
             mem32: bool,
             /// The kernel's memory is shared (cap_shared): the import says so.
@@ -1399,6 +1412,30 @@ pub fn Jit(comptime I: type) type {
                     .chain = st.chain,
                     .slot_base = st.slot_base,
                 };
+            }
+
+            /// A v1 region shares a function. Each v2 cluster gets its own
+            /// function and starts allocating again at the first i64 local.
+            pub fn startLocals(e: *Emit) void {
+                if (packed_end == 0) return;
+                e.local_map = .{ .slots = @splat(0), .next = l_jl + 1 };
+                e.top = 0;
+                e.set_end = 0;
+            }
+
+            // Map all three local instructions at the encoding boundary.
+            // Standalone instruction emitters without a locals section keep
+            // the logical numbering, as does the parameter-only v2 wrapper.
+            inline fn physical(e: *Emit, slot: u32) u32 {
+                if (packed_end == 0) return slot;
+                if (slot <= l_jl or slot >= packed_end or e.local_map.next == 0) return slot;
+                const id = &e.local_map.slots[slot];
+                if (id.* == 0) {
+                    std.debug.assert(e.local_map.next < packed_end);
+                    id.* = e.local_map.next;
+                    e.local_map.next += 1;
+                }
+                return id.*;
             }
 
             pub fn op(e: *Emit, b: u8) void {
@@ -1499,7 +1536,8 @@ pub fn Jit(comptime I: type) type {
                     e.uleb(value);
                 }
             }
-            pub fn get(e: *Emit, l: u32) void {
+            pub fn get(e: *Emit, slot: u32) void {
+                const l = e.physical(slot);
                 // local.set n / local.get n is exactly local.tee n. Only
                 // rewrite a known instruction start, never scan immediates.
                 if (forward_locals and e.ok and e.pos >= 2 and e.pos == e.set_end and e.buf[e.pos - 1] == l) {
@@ -1510,12 +1548,14 @@ pub fn Jit(comptime I: type) type {
                 if (l > e.top) e.top = l;
                 e.immediate(W.local_get, l);
             }
-            pub fn set(e: *Emit, l: u32) void {
+            pub fn set(e: *Emit, slot: u32) void {
+                const l = e.physical(slot);
                 if (l > e.top) e.top = l;
                 e.immediate(W.local_set, l);
                 if (forward_locals and l < 128) e.set_end = e.pos;
             }
-            pub fn tee(e: *Emit, l: u32) void {
+            pub fn tee(e: *Emit, slot: u32) void {
+                const l = e.physical(slot);
                 if (l > e.top) e.top = l;
                 e.immediate(W.local_tee, l);
             }

@@ -533,6 +533,23 @@ test "a64 jit bits: emit signed and unsigned wide multiply" {
     }
 }
 
+// Region and cluster prologues can assign different physical locals.
+// Match the high half's local.set and the same local at the register
+// write-back. The two destinations in this test have single-byte offsets.
+fn hasWideResult(wasm: []const u8, opcode: u8, dst: u8) bool {
+    var i: usize = 0;
+    while (i + 5 <= wasm.len) : (i += 1) {
+        const op = wasm[i..][0..5];
+        if (op[0] != 0xfc or op[1] != opcode or op[2] != W.local_set or op[4] != W.drop) continue;
+        const id = op[3];
+        if (id <= jc.l_jl or id >= cm.l_vbase) continue;
+        if (!@import("kwemu_options").proven_ir and id != cm.local(dst)) continue;
+        const store = [_]u8{ W.local_get, id, W.i64_store, 3, @intCast(cm.off(dst)) };
+        if (std.mem.indexOf(u8, wasm[i + 5 ..], &store) != null) return true;
+    }
+    return false;
+}
+
 test "a64 jit bits: high multiply with and without wide Wasm instructions" {
     if (!jc.enabled) return error.SkipZigTest;
     const t = std.testing;
@@ -587,8 +604,8 @@ test "a64 jit bits: high multiply with and without wide Wasm instructions" {
         try t.expectEqual(handbacks, st.handbacks);
         // Both members share one module. Match each op through its local.set and drop.
         const wasm = st.buf[0..st.max_bytes];
-        try t.expectEqual(wide, std.mem.indexOf(u8, wasm, &.{ 0xfc, 0x16, W.local_set, @intCast(cm.local(2)), W.drop }) != null);
-        try t.expectEqual(wide, std.mem.indexOf(u8, wasm, &.{ 0xfc, 0x15, W.local_set, @intCast(cm.local(0)), W.drop }) != null);
+        try t.expectEqual(wide, hasWideResult(wasm, 0x16, 2));
+        try t.expectEqual(wide, hasWideResult(wasm, 0x15, 0));
     }
 }
 test "a64 jit bits: udiv" {

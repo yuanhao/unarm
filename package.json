@@ -44,7 +44,9 @@
   ],
   "scripts": {
     "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
+    "build:control": "sh scripts/engine.sh sdk -Dunoarm-ir=false --prefix zig-out/integer-control && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
     "build:ir": "sh scripts/engine.sh sdk -Dunoarm-ir=true --prefix zig-out/ir && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
+    "test:default": "npm run build && npm run build:control && npm run test:compiler -- -Dkwemu-learn-exit=true && npm test && node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates && node test/compiler-fuzz.mjs && node test/compiler-fuzz.mjs --traps && node test/compiler-boundaries.mjs zig-out/unoarm.wasm",
     "test:ir": "npm run build:ir && sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
     "build:selective": "sh scripts/engine.sh sdk -Dunoarm-selective=true --prefix zig-out/selective && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
     "test:selective": "npm run build:selective && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=selective npm test && node test/compiler-fuzz.mjs zig-out/selective/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/selective/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/selective/unoarm.wasm",
@@ -57,6 +59,7 @@
     "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
     "bench:replay": "node examples/measure-window-replay.mjs",
     "test:compiler-fuzz": "node test/compiler-fuzz.mjs",
+    "bench:linux": "node scripts/compare-linux.mjs",
     "test:linux": "node --experimental-wasm-jspi scripts/linux-regression.mjs",
     "test:compiler": "sh scripts/engine.sh test-compiler",
     "test:cpu": "sh scripts/engine.sh test",
@@ -78,7 +81,7 @@
     "type": "git",
     "url": "git+https://github.com/yuanhao/unoarm.git"
   },
-  "homepage": "https://yuanhao.github.io/unoarm/",
+  "homepage": "https://github.com/yuanhao/unoarm#readme",
   "bugs": "https://github.com/yuanhao/unoarm/issues",
   "keywords": [
     "arm64",

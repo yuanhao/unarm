@@ -1,6 +1,6 @@
 # Debug an ARM64 program
 
-[Launch the debugger](https://yuanhao.github.io/unoarm/) in desktop Chrome. For an offline session, download [unoarm.html](https://github.com/yuanhao/unoarm/releases/download/v0.1.0/unoarm.html) and open it directly. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
+[Build the debugger locally](../README.md#build-from-source), run `npm start` and open [the local page](http://127.0.0.1:8024/) in desktop Chrome. For an offline session, open `dist/unoarm.html` directly. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
 
 ## Watch a loop write to memory
 

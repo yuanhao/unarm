@@ -79,7 +79,7 @@ function translator(tag) {
   const guard = () => new Uint32Array(r.memory.buffer, Number(r.guardWords()), Number(r.guardLength())).slice();
   return {tag, emit, guard, bytes:0, translated:0, smaller:0, larger:0, changed:0, ms:[]};
 }
-const modes = policy ? ['opt','ir','selective'] : ['baseline','opt','compact','ir','selective'];
+const modes = policy ? ['opt','proven','ir','selective'] : ['baseline','opt','compact','proven','ir','selective'];
 const rows = modes.map(translator);
 for (const probe of probes) {
   let original, words;

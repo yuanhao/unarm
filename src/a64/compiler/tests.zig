@@ -301,7 +301,8 @@ test "a64 jit optimizing compiler: thirteenth guard and followed exit preserve P
 }
 
 test "a64 jit optimizing compiler: selective encodings respect LEB boundaries and buffer limits" {
-    if (!@import("kwemu_options").selective_ir) return error.SkipZigTest;
+    const options = @import("kwemu_options");
+    if (!options.selective_ir and !options.proven_ir) return error.SkipZigTest;
     const jc = @import("../../emu/jitcore.zig");
     const W = jc.W;
     const Emit = @import("../jit/emit.zig").Emit;
@@ -330,7 +331,8 @@ test "a64 jit optimizing compiler: selective encodings respect LEB boundaries an
 }
 
 test "a64 jit optimizing compiler: forward only an adjacent store to the same short local" {
-    if (!@import("kwemu_options").selective_ir) return error.SkipZigTest;
+    const options = @import("kwemu_options");
+    if (!options.selective_ir and !options.proven_ir and !options.compact_a64) return error.SkipZigTest;
     const jc = @import("../../emu/jitcore.zig");
     const W = jc.W;
     const Emit = @import("../jit/emit.zig").Emit;
@@ -355,4 +357,90 @@ test "a64 jit optimizing compiler: forward only an adjacent store to the same sh
         W.i64_const, 7,    W.local_get, 7,
     }, buf[0..e.pos]);
     try t.expect(e.ok);
+}
+
+test "a64 jit optimizing compiler: scalar packing and forwarding are function-local" {
+    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
+    const jc = @import("../../emu/jitcore.zig");
+    const W = jc.W;
+    const jit = @import("../jit/emit.zig");
+    const cm = @import("../jit/common.zig");
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    var e: jit.Emit = .{ .buf = buf, .mem32 = false, .simd = true, .v2 = true };
+    const last = cm.l_vbase - 1;
+    jit.locals(&e, true);
+    const first = e.x.locals_at;
+    const start = e.pos;
+    e.get(jc.l_jl);
+    e.set(last); // uses physical 4
+    e.get(cm.l_npc); // logical 4 must get another local
+    e.tee(cm.l_npc);
+    e.set(last);
+    e.get(last); // a real adjacent pair folds to tee 4
+    e.set(cm.l_npc);
+    jit.emitHelpers(&e);
+    try t.expectEqualSlices(u8, &.{
+        W.local_get, 3, W.local_set, 4, W.local_get, 5,
+        W.local_tee, 5, W.local_tee, 4, W.local_set, 5,
+    }, buf[start..e.pos]);
+    try t.expectEqual(5, e.top);
+    try t.expectEqual(e.pos, e.set_end);
+    try t.expectEqual(0x82, buf[first]); // padded count of two i64s
+    try t.expectEqual(0x80, buf[first + 6]);
+    try t.expectEqual(0x80, buf[first + 12]);
+
+    // Reuse the emitter for a second cluster. Its first use of logical
+    // 4 now maps to physical 4, with no pending set from the first body.
+    jit.locals(&e, true);
+    try t.expectEqual(0, e.top);
+    try t.expectEqual(0, e.set_end);
+    e.get(cm.l_npc);
+    jit.emitHelpers(&e);
+    try t.expectEqual(4, e.top);
+    try t.expectEqual(4, buf[e.pos - 1]);
+    try t.expectEqual(0x81, buf[e.x.locals_at]);
+    try t.expectEqual(0x82, buf[first]);
+    try t.expect(e.ok);
+}
+
+test "a64 jit optimizing compiler: scalar packing stops before vectors and i32 scratch" {
+    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
+    const jc = @import("../../emu/jitcore.zig");
+    const jit = @import("../jit/emit.zig");
+    const cm = @import("../jit/common.zig");
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    for ([_]bool{ false, true }) |simd| {
+        var e: jit.Emit = .{ .buf = buf, .mem32 = false, .simd = simd };
+        jit.locals(&e, false);
+        const first = jc.l_jl + 1;
+        const count = cm.l_vbase - first;
+        for (0..count) |i| {
+            e.get(cm.l_vbase - 1 - @as(u32, @intCast(i)));
+            try t.expectEqual(first + i, buf[e.pos - 1]);
+        }
+        for (0..count) |i| {
+            e.tee(first + @as(u32, @intCast(i)));
+            try t.expectEqual(cm.l_vbase - 1 - i, buf[e.pos - 1]);
+        }
+        e.get(cm.l_vbase);
+        try t.expectEqual(cm.l_vbase, buf[e.pos - 1]);
+        const end = if (simd) cm.n_locals_simd else cm.n_locals;
+        e.set(end - 1);
+        e.get(end - 1);
+        const low: u8 = @intCast((end - 1) & 127 | 128);
+        try t.expectEqualSlices(u8, &.{ jc.W.local_set, low, 1, jc.W.local_get, low, 1 }, buf[e.pos - 6 .. e.pos]);
+        jit.emitHelpers(&e);
+        try t.expectEqual(end - 1, e.top);
+        const at = e.x.locals_at;
+        if (simd) {
+            try t.expectEqual(0x80 | count, buf[at]);
+            try t.expectEqual(0x80 | (cm.l_w - cm.l_vbase), buf[at + 6]);
+            try t.expectEqual(0x80 | cm.n_w, buf[at + 12]);
+        } else {
+            try t.expectEqual(end - first, @as(u32, buf[at] & 127) | (@as(u32, buf[at + 1] & 127) << 7));
+        }
+        try t.expect(e.ok);
+    }
 }

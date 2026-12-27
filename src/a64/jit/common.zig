@@ -44,10 +44,10 @@ const W = jc.W;
 //   111..118 l_q + 0..7: v128 scratch of one op's code
 //   119..134 l_w + 0..15: i32 scratch of one op's code
 //
-// A module declares locals only up to the highest one its code uses
-// (emit.zig, `locals`), so they are in the order of how often a block
-// needs them; with SIMD a group of a later type makes the earlier groups
-// full.
+// These numbers are logical. In proven mode the emitter packs i64
+// locals below l_vbase in order of first use. V halves and SIMD locals
+// retain their numbers, so a later type still fills earlier groups.
+// emit.zig declares locals up to the highest physical index used.
 
 pub const l_npc: u32 = 4;
 pub const l_code: u32 = 5;

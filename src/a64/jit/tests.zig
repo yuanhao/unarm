@@ -1728,6 +1728,7 @@ test "a64 jit optimizing compiler: resume at every member across chained region 
 
 test {
     _ = @import("../compiler/tests.zig");
+    _ = @import("../compiler/proven.zig");
 }
 
 test "a64 jit optimizing compiler: multiply, bitfields and all conditional select variants" {
@@ -1771,5 +1772,39 @@ test "a64 jit optimizing compiler: multiply, bitfields and all conditional selec
                 }
             }
         }
+    }
+}
+
+test "a64 jit optimizing compiler: a proven branch after a dynamic select skips a fault" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const pc = 0x10000;
+    for (&ms) |*m| {
+        m.code(pc, &.{
+            0xea01_001f, 0x9a82_0023, // TST X0,X1 and CSEL X3,X1,X2,EQ
+            0x5400_0043, 0xf940_0085, // B.CC +8 skips LDR X5,[X4] at address 0
+            0x9100_0466, svc, // ADD X6,X3,#1
+        });
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for ([_]u64{ 0, 1, 0x8000_0000_0000_0000 }) |input| {
+        for ([_]u64{ 16, 1, 2, 3, 4, 5, 16 }) |budget| {
+            for (&ms) |*m| {
+                m.regs = .{ .pc = pc, .nzcv = 0xf000_0000 };
+                m.regs.x[0] = input;
+                m.regs.x[1] = ~@as(u64, 0);
+                m.regs.x[2] = 41;
+                m.cpu.icount = 0;
+            }
+            try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+            if (budget >= 4) try t.expectEqual(@as(u64, if (input == 0) 0 else 42), ms[0].regs.x[6]);
+        }
+    }
+    if (jc.enabled) {
+        try t.expect((try ms[0].cpu.lookupIn(tier.Blocks, pc)).jx.st >= jc.compiled);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }

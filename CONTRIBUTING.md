@@ -35,10 +35,11 @@ The live site and Linux image are external integration checks. Keep the build, r
 
 Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
 
-The default SDK uses the release optimizer. Use separate outputs for the release optimizer, full IR and selective IR. The preview test commands rebuild each SDK before testing its output.
+The default SDK uses [proof-based IR selection](src/a64/compiler/proven.zig). Keep a local integer control with `npm run build:control` (`-Dunoarm-ir=false`). Use the historical tag for an exact reference build. Run `npm run test:default` for the focused compiler and SDK tests, the generated predicate comparison, both seeded program suites and fault and resume checks. It builds both SDKs first. The preview test commands rebuild each SDK before testing its output.
 
 ```sh
 npm run build
+npm run build:control
 npm test
 npm run test:ir
 npm run test:compiler-fuzz -- --traps zig-out/ir/unoarm.wasm
@@ -46,7 +47,7 @@ npm run test:cpu -- -Dunoarm-ir=true
 npm run test:selective
 npm run test:cpu -- -Dunoarm-selective=true
 npm run bench:policy
-node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/ir/unoarm.wasm
 ```
 
 `test:ir` runs the focused compiler tests with exit learning enabled, the SDK tests and the normal seeded suite using the preview. The explicit trap command adds the second seeded suite. To check the default optimizer, omit the Wasm path as shown below. Each generates 8,000 programs by default, compiles on first entry and compares the full register file, remaining budget, retired count and event with the reference interpreter. The second suite also includes unallocated instruction encodings.
@@ -54,11 +55,12 @@ node examples/compare-compiler.mjs zig-out/unoarm.wasm predicates zig-out/ir/uno
 ```sh
 npm run test:compiler-fuzz
 npm run test:compiler-fuzz -- --traps
+node test/compiler-boundaries.mjs zig-out/unoarm.wasm
 ```
 
 `test:selective` runs the focused compiler suite, SDK tests, both seeded suites and [boundary checks](test/compiler-boundaries.mjs). The boundary checks sweep W/X aliases, budget and resume points, faults, all 16 conditions and prefixes around the 12-value window limit. To run a quick check with another SDK, use `node test/compiler-boundaries.mjs --smoke path/to/unoarm.wasm`.
 
-When changing [selection](src/a64/compiler/policy.zig), add direct decision tests in [compiler/tests.zig](src/a64/compiler/tests.zig) and exercise the selected and rejected cases against the interpreter. Keep decisions independent of application identity. Compare identical ELF offsets with `npm run bench:policy -- program.elf offsets.json` before running the Linux and desktop checks. A smaller module alone does not establish a speedup.
+When changing [the default](src/a64/compiler/proven.zig) or [heuristic selection](src/a64/compiler/policy.zig), add direct decision tests in [compiler/tests.zig](src/a64/compiler/tests.zig) and exercise the selected and rejected cases against the interpreter. Keep decisions independent of application identity. Compare identical ELF offsets with `npm run bench:policy -- program.elf offsets.json` before running the Linux and desktop checks. A smaller module alone does not establish a speedup.
 
 Use the reported `caseSeed` with `SEED=<caseSeed> PROGRAMS=1` for one failing case. To reproduce prior code replacements, use the original `seed` and reported `programs` count. Keep the same trap setting.
 
@@ -78,6 +80,8 @@ For diagnostics, count successful `kw_host_jit_compile` calls and byte lengths s
 When adding an instruction or emitter optimization, account for every new code generation input in the template key. Record every new CPU-local immediate in the emitter or require it to match exactly. Preserve the deterministic collision test and the unchanged single-CPU outputs.
 
 ## Linux application runner
+
+Use [the paired comparator](docs/linux-regression.md) to alternate kernels and workload order. For example, `npm run bench:linux -- host/js/node.ts image.erofs control.pack candidate.pack --cycles 2` collects eight pairs from each suite. Inspect the first and later Vim and shell batches separately.
 
 Run the application suite in a disposable four-CPU guest with a trusted unkernel Node host, compatible SMP kernel pack and matching distro image. It uses Bash, coreutils, awk, grep, Vim, SQLite, gzip, Git, Python 3 and ImageMagick. The image checksum is tied to the reference distro. A mismatch fails the run. A successful invocation prints JSON after verifying all seven outputs and the final compiler counters.
 
