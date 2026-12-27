@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Yuanhao Li
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const text = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const pkg = JSON.parse(text('package.json'));
+
+test('candidate identity agrees across SDK, debugger, source and install guide', () => {
+  assert.equal(pkg.private, true);
+  assert.match(pkg.version, /^\d+\.\d+\.\d+-rc\.\d+$/);
+  assert.ok(text('build.zig.zon').includes('.version = "' + pkg.version + '"'));
+  assert.ok(text('index.html').includes('UnoARM ' + pkg.version + ' ·'));
+  assert.ok(text('README.md').includes('unoarm-' + pkg.version + '.tgz'));
+});
+
+test('production SDK has no dependencies or install hooks', () => {
+  for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies'])
+    assert.deepEqual(Object.keys(pkg[key] ?? {}), []);
+  for (const key of ['preinstall', 'install', 'postinstall']) assert.equal(pkg.scripts[key], undefined);
+  assert.equal(pkg.bin.unoarm, './examples/run.mjs');
+});

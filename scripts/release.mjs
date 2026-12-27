@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Yuanhao Li
+// Build from a commit, never from untracked or previously generated files.
+import assert from 'node:assert/strict';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {gzipSync} from 'node:zlib';
+
+const [mode, path, ...extra] = process.argv.slice(2);
+if (extra.length || !(mode === 'check' ? !path : ['local','verify'].includes(mode) && path))
+  throw Error('Usage: node scripts/release.mjs check | local NEW_DIRECTORY | verify EXISTING_DIRECTORY');
+const output = path && resolve(path);
+if (mode === 'local' && existsSync(output)) throw Error('Choose a new output directory');
+const text = (cmd, ...args) => execFileSync(cmd, args, {encoding:'utf8'}).trim();
+assert.equal(text('git','status','--porcelain'), '', 'Commit changes before preparing a candidate');
+const commit = text('git','rev-parse','--verify','HEAD^{commit}');
+const {version, private: isPrivate} = JSON.parse(text('git','show',commit + ':package.json'));
+assert.ok(isPrivate && /^\d+\.\d+\.\d+-rc\.\d+$/.test(version), 'Expected a private release candidate');
+assert.equal(process.versions.node.split('.')[0], '24', 'Use Node 24 for release checks');
+assert.equal(text('zig','version'), '0.16.0');
+const base = 'unoarm-' + version;
+const source = base + '-source.tar.gz', sdk = base + '.tgz';
+const ts = resolve(process.env.UNOARM_TS_MODULES || 'node_modules');
+const playwright = resolve(process.env.UNOARM_PLAYWRIGHT || 'node_modules/playwright');
+const env = {...process.env, npm_config_offline:'true', PROGRAMS:'8000', SEED:'70091', UNOARM_TEST_IR:'0'};
+if (mode !== 'verify') {
+  for (const file of [join(ts,'typescript/bin/tsc'), join(ts,'@types/node/package.json'),
+    join(playwright,'package.json'), env.WASM_OPT])
+    assert.ok(file && existsSync(file), 'Missing release test tools. See docs/release.md');
+  env.WASM_OPT = resolve(env.WASM_OPT);
+  text(env.QEMU_AARCH64 || 'qemu-aarch64','--version');
+}
+const work = mkdtempSync(join(tmpdir(), 'unoarm-rc-'));
+env.npm_config_cache = join(work,'npm-cache');
+const tree = join(work, base);
+const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {cwd, env, stdio:'inherit'});
+const npm = (...args) => run(tree, 'npm', ...args);
+
+function regressions() {
+  npm('run','test:default');
+  npm('run','test:selective');
+  npm('run','test:compiler','--','-Dunoarm-compact=true');
+  // Exercise the same collision with sharing off and with both policies.
+  // These optional engines stay out of the shipped package.
+  run(tree,process.execPath,'test/multicore.mjs','--control','zig-out/unoarm.wasm');
+  npm('run','test:multicore');
+  npm('run','test:compiler','--','-Dunoarm-multicore=true','-Dkwemu-learn-exit=true');
+  run(tree,'sh','scripts/engine.sh','sdk','-Dunoarm-multicore=true','--prefix','zig-out/multicore-default');
+  run(tree,process.execPath,'test/multicore.mjs','zig-out/multicore-default/unoarm.wasm');
+  const prefix = env.UNOARM_CPU_PREFIX ? ['--prefix', resolve(env.UNOARM_CPU_PREFIX)] : [];
+  const cpu = spawnSync('sh', ['scripts/engine.sh','test','-j2','--summary','all', ...prefix],
+    {cwd:tree, env, encoding:'utf8', maxBuffer:16*1024*1024});
+  const log = cpu.stdout + cpu.stderr;
+  process.stdout.write(log);
+  if (cpu.error) throw cpu.error;
+  assert.equal(cpu.status, 0, 'CPU tests failed');
+  assert.doesNotMatch(log, /skipped a64 (qemu|wasm32)/);
+  for (const target of ['native','wasm32+jit','wasm64+jit','lockstep'])
+    assert.ok(log.split('\n').some(line => line.split(/\s+/)[2] === target && line.includes('= qemu')),
+      'Missing QEMU comparison for ' + target);
+  npm('run','offline');
+}
+
+function consumers() {
+  const project = join(work,'consumer');
+  mkdirSync(project);
+  writeFileSync(join(project,'package.json'), '{"type":"module","private":true}');
+  copyFileSync(join(tree,'test/release-consumer.mts'), join(project,'check.mts'));
+  run(project,'npm','install','--offline','--ignore-scripts','--no-package-lock','--no-audit','--no-fund',join(work,sdk));
+  run(project,process.execPath,join(ts,'typescript/bin/tsc'),'--noEmit','--strict','--module','nodenext',
+    '--target','es2023','--types','node','--typeRoots',join(ts,'@types'),'check.mts');
+  run(project,process.execPath,'check.mts');
+  mkdirSync(join(tree,'node_modules'), {recursive:true});
+  symlinkSync(playwright, join(tree,'node_modules/playwright'), 'dir');
+  npm('run','test:browser');
+}
+
+try {
+  const tar = execFileSync('git',['-c','tar.umask=0022','archive','--format=tar','--prefix='+base+'/',commit],
+    {maxBuffer:64*1024*1024});
+  writeFileSync(join(work,source), gzipSync(tar,{level:9}));
+  run(work,'tar','-xzf',source);
+  if (mode === 'verify') npm('run','build:release');
+  else regressions();
+  npm('pack','--loglevel','error','--pack-destination',work);
+  const files = text('tar','-tzf',join(work,sdk)).split('\n');
+  for (const name of ['LICENSE','LICENSE-MIT','NOTICE.md','docs/licenses/zig.txt','docs/licenses/musl.txt',
+    'src/a64/compiler/proven.zig','src/a64/compiler/region_inputs.zig','lib/code-cache.mjs','build.zig','examples/run.mjs','lib/index.d.mts','lib/debugger.d.mts'])
+    assert.ok(files.includes('package/' + name), 'Missing package entry ' + name);
+  const binaries = ['unoarm.wasm','selective/unoarm.wasm','countdown.elf','integer.elf',
+    'predicates.elf','sum.elf','linux-filter.elf','linux-probe.elf'];
+  assert.deepEqual(files.filter(f => f.startsWith('package/zig-out/')).sort(),
+    binaries.map(f => 'package/zig-out/' + f).sort());
+  if (mode !== 'verify') consumers();
+  copyFileSync(join(tree,'dist/unoarm.html'), join(work,'unoarm.html'));
+  writeFileSync(join(work,'BUILD.json'), JSON.stringify({version, commit, node:process.version,
+    npm:text('npm','--version'), zig:text('zig','version')}, null, 2) + '\n');
+  const assets = [source, sdk, 'unoarm.html', 'BUILD.json'];
+  const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const sums = assets.map(name => hash(join(work,name)) + '  ' + name + '\n').join('');
+  writeFileSync(join(work,'SHA256SUMS'), sums);
+  assets.push('SHA256SUMS');
+  if (mode === 'local') {
+    mkdirSync(output);
+    for (const name of assets) copyFileSync(join(work,name),join(output,name));
+  } else if (mode === 'verify') {
+    assert.deepEqual(readdirSync(output).sort(), assets.slice().sort(), 'Unexpected release contents');
+    for (const name of assets) assert.equal(hash(join(output,name)), hash(join(work,name)), name + ' differs');
+  }
+  console.log(mode + ' passed for ' + commit + '\n' + sums);
+} finally {
+  rmSync(work, {recursive:true, force:true});
+}

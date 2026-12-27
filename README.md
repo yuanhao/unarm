@@ -1,14 +1,18 @@
 # UnoARM
 
-**UnoARM makes ARM64 a browser runtime.** Run a static Linux executable, set a breakpoint on a real instruction and rewind a store to see which bytes changed. The same JavaScript and TypeScript SDK works in Node.js and browser workers.
+**Run, debug, and replay static ARM64 Linux programs in your browser.** Set a breakpoint on a real instruction, step through a store and rewind to see which bytes changed. The JavaScript and TypeScript SDK runs in a browser worker or Node.js.
 
-[Build from source](#build-from-source) · [Debug a program](docs/debugger.md) · [Run a Linux CLI](docs/linux.md) · [Inspect the compiler](#aarch64-optimizing-compiler)
+[Build from source](#build-from-source) · [Debug a program](docs/debugger.md) · [Run a Linux CLI](docs/linux.md) · [Inspect the compiler](#aarch64-optimizing-compiler) · [Release checks](docs/release.md)
 
-UnoARM is an independent distribution built on [kwemu from unkernel](https://github.com/pithings/unkernel). It keeps the original interpreter as a correctness reference and adds its own [optimizing compiler](src/a64/compiler), execution policies, deterministic debugger and standalone SDK. See [NOTICE.md](NOTICE.md) for attribution.
+The standalone SDK runs **trusted, statically linked, little-endian AArch64 ELF files** with [a limited set of Linux system calls](docs/linux.md#compatibility-limits). The debugger works offline. A full Linux system with a desktop or Chromium requires a separate [unkernel](https://github.com/pithings/unkernel) integration.
+
+## What runs independently?
+
+You can build, use and test the SDK, CLI and debugger without downloading unkernel, a Linux image or a cloud service. UnoARM is independently maintained and derives from unkernel’s kwemu CPU. It retains kwemu’s decoder, interpreter, memory and Wasm runtime. UnoARM adds its own [optimizing compiler](src/a64/compiler), execution policies, standalone Linux input handling and deterministic debugger. See [the provenance and license notices](NOTICE.md).
 
 ## Install the SDK
 
-For this private development version, use a local checkout with Node.js 24 and Zig 0.16.0. Build the package in the checkout, then install the resulting tarball in the consuming project. The installed SDK has no runtime dependencies.
+**0.2.0-rc.1 is a private release candidate.** Use a local checkout with Node.js 24 and Zig 0.16.0, or install the prebuilt SDK tarball from a [verified local bundle](docs/release.md). The installed SDK includes the CLI and has no runtime dependencies.
 
 ```sh
 # In the UnoARM checkout
@@ -16,7 +20,7 @@ npm run build:release
 npm pack
 
 # In the consuming project
-npm install /path/to/unoarm/unoarm-0.1.0.tgz
+npm install /path/to/unoarm/unoarm-0.2.0-rc.1.tgz
 npx --no-install unoarm
 ```
 
@@ -40,11 +44,14 @@ console.log(new TextDecoder().decode(guest.output().stdout));
 
 Use `unoarm/selective.wasm` to try the broader selective policy with the same API. For breakpoints and reverse execution, import `createDebugger` from `unoarm/debugger`. The [debugger guide](docs/debugger.md) includes a complete example.
 
+To reuse generated Wasm modules across guests, pass an explicit [code cache](docs/code-cache.md) to `createEngine`. You can save the bytecode yourself and precompile it in another session. By default guests use separate JITs and write nothing to storage.
+
 In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Array to `load`. Use a worker to keep the page responsive. [The example worker](examples/worker.mjs) shows how to start a guest and send snapshots back to the page.
 
 | Operation | Behavior |
 |---|---|
-| `createEngine(bytesOrModule)` | Compiles a Wasm module once. The result can create several independent guests. |
+| `createEngine(bytesOrModule, {cache}?)` | Compiles the SDK engine once. The result can create several independent guests. |
+| `createCodeCache({maxEntries, maxBytes}?)` | Creates a bounded in-memory cache of generated Wasm modules. Storage is opt-in. |
 | `engine.load(elf, options)` | Creates a fresh Wasm instance and maps a static little-endian AArch64 ELF. Pass the entire argument list including argv[0]. |
 | `guest.step(n)` | Advances by up to n retired instructions, default one. A null exit code means execution can resume. |
 | `guest.runUntil(n, pcs)` | Stop before any of up to 256 aligned PCs or when the instruction budget runs out. |
@@ -119,9 +126,16 @@ The SDK and ABI 7 libraries built from this checkout use UnoARM’s [proof-based
 
 The compiler checks the boundary of each integer run for a value, select or branch it might simplify. It analyzes at most twelve values and one conditional exit. It emits IR only when analysis resolves a branch or simplifies the operation at the boundary. For example, `CMP X5, X5` makes the following equality branch predictable. With `CMP X5, X6`, both inputs usually remain unknown. A failed proof leaves the emitter untouched so the integer optimizer or ordinary instruction emitter can handle the original instructions.
 
-The default keeps the build 422 handling of 32-bit results. The Wasm emitter uses short encodings and assigns scalar locals in order of first use. A short function using a high-numbered register can declare just the scalar locals it touches. Function parameters and the vector and 32-bit scratch ranges stay fixed. A function using a later range still fills the preceding groups. The mapping resets at each function boundary.
+The default keeps the build 422 handling of 32-bit results. The Wasm emitter uses short encodings and normally assigns scalar locals in order of first use. A short function using a high-numbered register can declare just the scalar locals it touches. Function parameters and the vector and 32-bit scratch ranges stay fixed. A function using a later range still fills the preceding groups. The mapping resets at each function boundary.
 
-The compiler also replaces adjacent `local.set` and `local.get` of the same short local with `local.tee` when the emitter recorded the exact end of the store. It leaves JIT admission, the CPU ABI, guard checks and worker sharing settings unchanged. The decision uses only decoded instructions and operands.
+The proof compiler understands shifted, extended, rotated and inverted operands. For a known unsigned shift it can discard a redundant bit mask. When a comparison proves a carry or borrow, it can also resolve the following branch.
+
+Two optimizations apply to the default ABI 7 build.
+
+- **Register allocation across blocks.** In a single-function region, [the allocator](src/a64/compiler/region_inputs.zig) finds read-only inputs used in just one member. Different members can share the same Wasm local. Each member loads its own inputs on entry. Written registers and inputs read from multiple members keep separate locals. A loop between members can repeat loads, so code size alone cannot establish a speedup.
+- **Memory access checks.** When a register offset is a known integer, [the memory planner](src/a64/jit/mem.zig) applies the decoded shifts and mask before grouping accesses. A shared guard checks the whole range with the required permissions. On failure, execution returns to the interpreter before the first access. Unknown values retain the usual per-access path.
+
+The compiler also replaces adjacent `local.set` and `local.get` of the same short local with `local.tee` when the emitter recorded the exact end of the store. JIT admission, the CPU ABI and worker sharing defaults stay the same. The decision uses only decoded instructions and operands.
 
 | Compiler | Build | Output |
 | --- | --- | --- |
@@ -132,6 +146,8 @@ The compiler also replaces adjacent `local.set` and `local.get` of the same shor
 | Selective IR with CPU sharing | `npm run build:multicore` | `zig-out/multicore/unoarm.wasm` |
 
 New local packages and the offline demo use the default SDK. Pass the bytes of any optional SDK to `createEngine` to try it. All builds can coexist in one checkout.
+
+For a CPU comparison against unmodified upstream kwemu, see [the stock benchmark](docs/compare-stock.md). It records instruction counts, output checksums, compilation latency and memory alongside timings. Measure applications separately using the [Linux comparison](docs/linux-regression.md).
 
 ### Optional selective compilation
 
@@ -171,7 +187,7 @@ Use `-Dunoarm-ir=false` to restore the build 422 policy. Passing `-Dunoarm-selec
 
 On an SMP kernel, CPU workers can encounter the same guest instructions with different block indices and op numbers. The [translation cache](src/a64/compiler/templates.zig) shares the ARM64-to-Wasm work through the VM’s own linear memory. Each worker still compiles the Wasm in its host, creates an instance, warms it and owns its function table and eviction policy. There is no disk cache or cross-VM channel.
 
-The compiler checks for reuse after choosing and ordering a region. A hash picks one of 256 cells. A match requires the same normalized instructions and operands, guest PCs, block boundaries, emission limits, applicable branch predictions, CPU features and host configuration. A cell holds up to 8 KiB of decoded operations and Wasm combined. The bank takes at most 2.25 MiB per VM including metadata. Larger modules compile locally. Workers never wait for the bank. For one outstanding claim, a single contender can interpret a pass and retry. Eager compilation and region growth always proceed immediately.
+The compiler checks for reuse after choosing and ordering a region. A hash picks a primary cell in a 256-cell bank. If the occupied cell holds a different translation, the worker releases it and tries [one alternate](docs/multicore-reuse.md). Only the primary can defer another worker. A match requires the same normalized instructions and operands, guest PCs, block boundaries, emission limits, applicable branch predictions, CPU features and host configuration. A cell holds up to 8 KiB of decoded operations and Wasm combined. The bank takes at most 2.25 MiB per VM including metadata. Larger modules compile locally. Workers never wait for the bank. For one outstanding claim, a single contender can interpret a pass and retry. Eager compilation and region growth always proceed immediately.
 
 While compilation is in progress, another CPU can change guest mappings. The shared compiler checks return targets against a bounded list of decoded members without reading the instruction before a possible return site.
 

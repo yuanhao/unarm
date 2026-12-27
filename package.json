@@ -1,8 +1,10 @@
 {
   "name": "unoarm",
-  "version": "0.1.0",
+  "version": "0.2.0-rc.1",
+  "private": true,
+  "engines": { "node": ">=24" },
   "type": "module",
-  "description": "Run, debug and replay static AArch64 Linux programs in browsers and Node.js. Based on kwemu.",
+  "description": "Run, debug, and replay static ARM64 Linux programs in your browser. Based on kwemu.",
   "license": "GPL-2.0-or-later",
   "exports": {
     ".": {
@@ -74,6 +76,9 @@
     "demo:linux": "node examples/linux-run.mjs",
     "demo:debug": "node examples/debug.mjs",
     "build:release": "npm run build && npm run build:selective && npm test && npm run offline",
+    "release:check": "node scripts/release.mjs check",
+    "release:local": "node scripts/release.mjs local",
+    "release:verify": "node scripts/release.mjs verify",
     "prepack": "node scripts/check-package.mjs",
     "test:browser": "node test/browser.mjs"
   },

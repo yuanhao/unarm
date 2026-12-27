@@ -1,0 +1,69 @@
+# Prepare and verify a local UnoARM candidate
+
+The candidate is private. The scripts build local files and never push, tag, upload, publish to a registry or change repository settings. The package has `private: true`. Leave previous releases intact and use a new version for a different build.
+
+## What this candidate supports
+
+| Surface | Scope |
+| --- | --- |
+| Standalone SDK and CLI | Node.js 24, ES modules, TypeScript declarations, static little-endian AArch64 Linux ELF files. The CLI is part of the SDK tarball. |
+| Offline debugger | Desktop Chrome or Chromium with WebAssembly memory64 and table64. Open `unoarm.html` directly. Other browsers and mobile devices are unverified. |
+| Guest inputs | Arguments, environment, fixed stdin and read-only virtual files. See [supported Linux operations and limits](linux.md#compatibility-limits). |
+| Full Linux | Requires [unkernel](https://github.com/pithings/unkernel) and a compatible kernel and distro image. The standalone SDK and its tests are independent of these inputs. The [ABI 9 adapter](../compat/abi9/README.md) has separate checks. |
+
+Use only trusted programs, replay records and Wasm modules. Instruction and output limits cannot guarantee bounded host memory or wall time. Use an isolated worker or process with a timeout. The debugger can replay one deterministic guest. Keep sensitive input out of public examples and [replay records](debugger.md).
+
+## Prepare once
+
+Use a POSIX host with Git, tar, Node.js 24, npm, Zig 0.16.0 and `qemu-aarch64` on PATH. The full check requires Playwright, Chromium, TypeScript, Node declarations and Binaryen with memory64 and table64 lowering. These tools are development-only. You can install them in the checkout without updating the package or creating a lockfile.
+
+```sh
+npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
+  typescript@5.9.3 @types/node@24.19.5 playwright@1.65.2 binaryen@132.0.0
+./node_modules/.bin/playwright install chromium
+install -m 755 node_modules/binaryen/bin/wasm-opt node_modules/wasm-opt.cjs
+export WASM_OPT="$PWD/node_modules/wasm-opt.cjs"
+```
+
+Binaryen 132 ships a CommonJS CLI. The `.cjs` copy tells Node how to load it. A native `wasm-opt` also works. Set `WASM_OPT` to the executable. With an existing desktop Chrome, set `CHROME_CHANNEL=chrome` instead of installing Chromium.
+
+For an offline run, point `UNOARM_TS_MODULES` to a directory containing `typescript` and `@types/node`, and `UNOARM_PLAYWRIGHT` to the Playwright package directory. If needed, set `QEMU_AARCH64` to an absolute executable path. `UNOARM_CPU_PREFIX` selects a dedicated Zig test output directory for a QEMU wrapper that requires a fixed guest path. The default keeps test builds inside the temporary workspace.
+
+## Check a commit
+
+Commit the source changes first. Check out the commit or tag to test. Ensure `git status --porcelain` is empty. The script exports HEAD with `git archive` and builds from that clean snapshot. The SDK and guest examples are rebuilt from source. Ignored build outputs and local environment files stay outside the source archive.
+
+```sh
+# Full checks, with temporary results only
+npm run release:check
+```
+
+To keep a candidate, run the following **instead**. Choose a new directory outside the checkout with an existing parent directory. Use the same checkout and toolchain for both commands.
+
+```sh
+npm run release:local -- ../unoarm-candidate
+npm run release:verify -- ../unoarm-candidate
+(cd ../unoarm-candidate && shasum -a 256 -c SHA256SUMS)
+```
+
+The first command performs the full check and writes five files only after all checks pass.
+
+| File | Contents |
+| --- | --- |
+| `unoarm-<version>-source.tar.gz` | Committed sources, tests, build scripts, documentation, notices and workflow. |
+| `unoarm-<version>.tgz` | Installable SDK, CLI, default and selective Wasm engines, six example executables, source and notices. |
+| `unoarm.html` | Single-file offline debugger with the default engine and bundled examples. |
+| `BUILD.json` | Version, commit ID and Node, npm and Zig versions. |
+| `SHA256SUMS` | Digests of the other four files. |
+
+The second command independently rebuilds the package and debugger from the same commit, runs SDK tests and compares the SHA-256 digest of every file, including the checksum list. It rejects missing and extra files. Use the same machine and tool versions. Reproducibility across different platforms or toolchains is unverified. Checksums check equality. They do not authenticate the producer.
+
+## Required checks
+
+1. Run the default and selective compiler and SDK suites, predicate comparison, seeded normal and trap programs, boundary and resume tests, and compact compiler tests. Verify the optional [code cache](code-cache.md) across fresh processes and [multicore reuse](multicore-reuse.md) under both policies. The SDK collision tests alternate CPU contexts. A separate SMP kernel test exercises concurrent workers.
+2. Run the CPU suite. Missing QEMU comparisons or a skipped Wasm32 lowering fail the check. Review the log for architecture-specific test skips.
+3. Build the offline debugger. Pack the SDK and verify the source, license and binary entries. Install it offline in a fresh consumer project with install scripts disabled. Type-check and run [the consumer](../test/release-consumer.mts) against both engines. Confirm the installed CLI prints `500000500000`.
+4. Open the offline file in Chromium using [the browser test](../test/browser.mjs). Verify examples, breakpoints, memory, rewind, replay, ELF handling and zero HTTP requests.
+5. Rebuild and compare the candidate. Keep the corresponding source archive with the binaries.
+
+[CI](../.github/workflows/check.yml) runs these checks on pull requests and manual dispatch with read-only repository access. It keeps no release artifacts. Installation of test tools needs network access. The regression workloads use local fixtures. Changes affecting kernel execution also require separate [Linux application comparisons](linux-regression.md) and [desktop checks](../CONTRIBUTING.md#release-checks) on an appropriate host. Record those outcomes separately, including errors and skipped checks. CI cannot establish a full-system performance claim.
