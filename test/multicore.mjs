@@ -86,6 +86,7 @@ async function exercise({path, control, cold = false}) {
     put(32, 0x8b000084, 0xca0000a5, 0xf10004c6, 0xd61f0160); // ADD, EOR, SUBS, BR
     put(128, 0xb9000043, 0x17ffffdf); // STR W3,[X2] through the alias, B to entry
     put(256, 0x910004e7, 0x17ffffff); // ADD X7,X7,#1 and loop
+    put(0x5c4, 0x91000d29, 0x17ffffff); // ADD X9,X9,#3 and loop
     put(2 * page + 4, 0x91000908, 0x17ffffff); // unrelated ADD X8,X8,#2 and loop
     mem.writeBigUInt64LE(BigInt(id * 123 + 7), data);
     return cpu;
@@ -153,25 +154,35 @@ async function exercise({path, control, cold = false}) {
     return values;
   }
 
+  // Both independent loops have primary template index 175. They must
+  // coexist before CPU B has compiled either one. A direct-mapped bank
+  // would evict the first loop when the second one is published.
+  const primary = pc => Number(BigInt.asUintN(64, BigInt(pc) * 0x9e3779b97f4a7c15n) >> 56n);
+  assert.equal(primary(0x1100), primary(0x15c4));
   if (!cold) {
-    const first = check('producer', a, 256);
-    assert(first.length && !(first[0] & (hit | foreign)), 'expected a cold first install');
+    for (const pc of [256, 0x5c4]) {
+      const first = check('producer', a, pc);
+      assert(first.length && !(first[0] & (hit | foreign)), 'expected a cold first install');
+    }
   }
   // blockSet hashes (pc >> 2 ^ pc >> 15) & 8191. Only B warms 0x9004
   // first, occupying the way A used for 0x1000 and shifting B's op arena.
   const unrelated = check('same-set consumer warmup', b, 0x9004 - 0x1000);
   assert(unrelated.length && unrelated.every(f => !(f & hit)), 'unrelated code reused a template');
   const single = check('consumer', b, 256);
+  const colliding = check('colliding consumer', b, 0x5c4);
   const producer = cold ? [] : check('producer region', a, 0);
   const original = regions.at(-1);
   const multi = check('consumer region', b, 0);
   const relocated = regions.at(-1);
   if (cold) {
-    assert([...single, ...multi].every(f => !(f & hit)), 'consumer-only VM had a warm entry');
+    assert([...single, ...colliding, ...multi].every(f => !(f & hit)), 'consumer-only VM had a warm entry');
     return consumer;
   }
   if (!control) {
-    assert(single.some(f => (f & foreign) && !(f & region)), 'no cross-CPU single-block reuse: ' + single);
+    for (const flags of [single, colliding]) {
+      assert(flags.some(f => (f & foreign) && !(f & region)), 'no cross-CPU single-block reuse: ' + flags);
+    }
     assert(producer.some(f => (f & region) && !(f & hit)), 'no cold producer region: ' + producer);
     // The consumer had already tenured an extra block. Both local entry
     // guards must be patched to different op indices before installation.
@@ -191,7 +202,7 @@ async function exercise({path, control, cold = false}) {
   check('patched after CPU switch', b, 0, 4103);
   check('restore #1', b, 128, work + 2, 0x91000400);
   check('original after peer restore', a, 0, 4101);
-  assert(single.length && multi.length, 'both consumer cases must reach the JIT');
+  assert(single.length && colliding.length && multi.length, 'all consumer cases must reach the JIT');
   if (control) {
     assert(installs.every(f => !(f & (hit | foreign))), 'unexpected template reuse in control');
   }

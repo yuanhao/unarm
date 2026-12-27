@@ -14,7 +14,7 @@ const inline = (code, anchor, replacement) => {
 };
 const assets = Object.fromEntries(['unoarm.wasm', 'sum.elf', 'integer.elf', 'predicates.elf',
   'countdown.elf', 'linux-filter.elf'].map(name => [name, read('zig-out/' + name).toString('base64')]));
-const workerFiles = ['lib/jit.mjs','lib/index.mjs','lib/debugger.mjs','examples/disasm.mjs','examples/worker.mjs'];
+const workerFiles = ['lib/jit.mjs','lib/code-cache.mjs','lib/index.mjs','lib/debugger.mjs','examples/disasm.mjs','examples/worker.mjs'];
 const parts = workerFiles.map(path => source(path).replace(/^import \{.*?\} from '.*?';$/gm, '').replace(/^export /gm, ''));
 const worker = parts.join('\n').replace(/const bytes = async name => \{[^]*?\n\};/,
   'const bytes = name => Uint8Array.from(atob((' + JSON.stringify(assets) + ')[name]), c => c.charCodeAt(0));');

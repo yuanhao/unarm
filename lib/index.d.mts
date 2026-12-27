@@ -42,4 +42,21 @@ export interface Engine {
   load(elf: Uint8Array, options?: Options): Guest
   run(elf: Uint8Array, options?: Options & {budget?: number}): State & Output
 }
-export declare function createEngine(source: BufferSource | WebAssembly.Module): Promise<Engine>
+export interface CodeCacheOptions {
+  /** 1–8,192 entries. Default 512. */
+  maxEntries?: number
+  /** Generated Wasm bytes, excluding host memory overhead. 1 byte to 64 MiB. Default 4 MiB. */
+  maxBytes?: number
+}
+export interface CodeCache {
+  stats(): {entries: number, bytes: number, hits: number, misses: number,
+    evictions: number, bypassed: number, precompiled: number}
+  /** Snapshot of generated Wasm bytecode in least-to-most recently used order. */
+  snapshot(): Promise<Uint8Array>
+  /** Validate and precompile a trusted snapshot, then replace the old entries atomically. */
+  restore(snapshot: Uint8Array): Promise<void>
+  /** Discard entries. Cumulative counters and running instances are unaffected. */
+  clear(): void
+}
+export declare function createCodeCache(options?: CodeCacheOptions): CodeCache
+export declare function createEngine(source: BufferSource | WebAssembly.Module, options?: {cache?: CodeCache}): Promise<Engine>

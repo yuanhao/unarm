@@ -3,7 +3,7 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 const assets = new Set(['index.html', 'examples/sum.S', 'examples/worker.mjs', 'examples/ui.mjs',
-  'examples/style.css', 'examples/disasm.mjs', 'lib/debugger.mjs', 'lib/index.mjs', 'lib/jit.mjs', 'zig-out/unoarm.wasm', 'zig-out/sum.elf', 'zig-out/predicates.elf', 'zig-out/integer.elf',
+  'examples/style.css', 'examples/disasm.mjs', 'lib/debugger.mjs', 'lib/index.mjs', 'lib/jit.mjs', 'lib/code-cache.mjs', 'zig-out/unoarm.wasm', 'zig-out/sum.elf', 'zig-out/predicates.elf', 'zig-out/integer.elf',
   'zig-out/countdown.elf', 'zig-out/linux-filter.elf', 'LICENSE']);
 const port = Number(process.env.PORT ?? 8024);
 const server = createServer(async (req, res) => {

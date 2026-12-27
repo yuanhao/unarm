@@ -187,32 +187,57 @@ const Cell = struct {
 
 var bank: [count]Cell align(128) = @splat(.{});
 
+fn mix(pc: u64, members: u64) u64 {
+    return (pc ^ (pc >> 32) ^ members) *% 0x9e3779b97f4a7c15;
+}
+
+// Keep the original primary. A different byte chooses a distinct
+// alternate in the same bank, even for aligned guest PCs. Neither
+// index nor the contention token is evidence of a matching translation.
+fn index(mixed: u64, way: usize) u8 {
+    const primary: u8 = @truncate(mixed >> 56);
+    if (way == 0) return primary;
+    const step: u8 = @truncate(mixed >> 48);
+    return primary ^ (step | 1);
+}
+
+fn claimToken(mixed: u64) u32 {
+    return (@as(u32, @truncate(mixed >> 16)) | 2) & ~@as(u32, 1);
+}
+
 /// Zero is a one-pass deferral, never a length sent to the host. A busy
 /// cell cannot block execution, growth, or an eager host's first entry.
 pub fn translate(cpu: *Cpu, b: *const Block, rg: ?*jc.Region, limit: *usize, closed: bool, may_defer: bool, flags: *u32, comptime emit: anytype) jc.Error!usize {
     flags.* = if (rg == null) 1 else 1 | 8;
-    const mixed = (b.pc ^ (b.pc >> 32) ^ (if (rg) |r| r.n else 0)) *% 0x9e3779b97f4a7c15;
-    const cell = &bank[mixed >> 56];
-    const token = @as(u32, @truncate(mixed >> 16)) | 2;
+    const mixed = mix(b.pc, if (rg) |r| r.n else 0);
+    const token = claimToken(mixed);
     const delay = may_defer and !closed and cpu.priv.jit.caps & jc.cap_eager == 0;
-    switch (cell.acquire(token & ~@as(u32, 1), delay)) {
-        .retry => return 0,
-        .bypass => {
-            flags.* |= 16;
-            return emit(cpu, b, rg, limit, closed);
-        },
-        .acquired => {},
-    }
-    defer cell.release();
-    const ctx = Context.init(cpu, rg, limit.*, closed);
-    if (cell.restore(cpu, b, rg, ctx, limit)) |size| {
-        flags.* |= 2;
-        if (cell.producer != @intFromPtr(cpu)) flags.* |= 4;
+    for (0..2) |way| {
+        const cell = &bank[index(mixed, way)];
+        switch (cell.acquire(token, way == 0 and delay)) {
+            .retry => return 0,
+            .bypass => {
+                flags.* |= 16;
+                return emit(cpu, b, rg, limit, closed);
+            },
+            .acquired => {},
+        }
+        defer cell.release();
+        const ctx = Context.init(cpu, rg, limit.*, closed);
+        if (cell.restore(cpu, b, rg, ctx, limit)) |size| {
+            flags.* |= 2;
+            if (cell.producer != @intFromPtr(cpu)) flags.* |= 4;
+            return size;
+        }
+        // A primary miss with a resident entry leaves it intact. The
+        // loop scope releases that claim before trying the alternate.
+        // On an alternate miss, replace only after a successful emission.
+        if (way == 0 and cell.size != 0) continue;
+        const size = try emit(cpu, b, rg, limit, closed);
+        if (cell.publish(cpu, b, rg, ctx, limit.*, size)) flags.* |= 32;
         return size;
     }
-    const size = try emit(cpu, b, rg, limit, closed);
-    if (cell.publish(cpu, b, rg, ctx, limit.*, size)) flags.* |= 32;
-    return size;
+    unreachable;
 }
 
 test "a64 jit optimizing compiler: a suspended producer can defer only one contender" {
@@ -288,4 +313,86 @@ test "a64 jit optimizing compiler: exact template inputs, failed emission and ov
         try t.expectError(error.Overflow, translate(cpu, &block, null, &limit, false, true, &flags, fail.emit));
         try t.expectEqual(1, flags);
     }
+}
+
+test "a64 jit optimizing compiler: two versions at one PC reuse distinct cells and never wait" {
+    if (!opts.multicore or !jc.enabled) return error.SkipZigTest;
+    const t = std.testing;
+    const Machine = @import("../machine.zig").Machine;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const cpu = m.cpu;
+    const block = Block{ .pc = 0x26000, .end_pc = 0x26004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .mask = 1 };
+    const op = &cpu.opArena(a64.Op)[0];
+    op.* = @import("../ops.zig").decode(0x91000400, block.pc).op();
+    const mixed = mix(block.pc, 0);
+    const primary = &bank[index(mixed, 0)];
+    const alternate = &bank[index(mixed, 1)];
+    try t.expect(primary != alternate);
+    primary.size = 0;
+    alternate.size = 0;
+    defer primary.size = 0;
+    defer alternate.size = 0;
+    const fake = struct {
+        fn emit(c: *Cpu, b: *const Block, _: ?*jc.Region, _: *usize, _: bool) jc.Error!usize {
+            // The one-byte output uniquely identifies the input in this test.
+            c.priv.jit.buf[0] = @intCast(a64.ops(c, b)[0].imm);
+            return 1;
+        }
+        fn publish(c: *Cpu, b: *const Block, r: ?*jc.Region, n: *usize, closed: bool) jc.Error!usize {
+            // A second claim must never span emission, in either direction.
+            const h = mix(b.pc, 0);
+            const first = @atomicLoad(u32, &bank[index(h, 0)].owner, .monotonic);
+            const other = @atomicLoad(u32, &bank[index(h, 1)].owner, .monotonic);
+            if ((first == 0) == (other == 0)) return error.Unsupported;
+            return emit(c, b, r, n, closed);
+        }
+        fn fail(_: *Cpu, _: *const Block, _: ?*jc.Region, _: *usize, _: bool) jc.Error!usize {
+            return error.Overflow;
+        }
+    };
+    var flags: u32 = 0;
+    var limit: usize = 1;
+    // Both versions have identical PCs, lengths, claim tokens and context.
+    // Only the normalized op bytes distinguish them.
+    for ([_]u8{ 1, 2 }) |imm| {
+        op.imm = imm;
+        try t.expectEqual(1, try translate(cpu, &block, null, &limit, false, false, &flags, fake.publish));
+        try t.expectEqual(1 | 32, flags);
+        try t.expectEqual(imm, cpu.priv.jit.buf[0]);
+    }
+    // A failed third variant cannot displace either previous translation.
+    op.imm = 3;
+    try t.expectError(error.Overflow, translate(cpu, &block, null, &limit, false, false, &flags, fake.fail));
+    for ([_]u8{ 1, 2 }) |imm| {
+        op.imm = imm;
+        cpu.priv.jit.buf[0] = 0;
+        try t.expectEqual(1, try translate(cpu, &block, null, &limit, false, false, &flags, fake.fail));
+        try t.expectEqual(1 | 2, flags);
+        try t.expectEqual(imm, cpu.priv.jit.buf[0]);
+    }
+    const token = claimToken(mixed);
+    cpu.priv.jit.caps &= ~jc.cap_eager;
+    {
+        try t.expectEqual(Cell.Claim.acquired, alternate.acquire(token, false));
+        defer alternate.release();
+        // The primary hit ignores an unavailable alternate. An alternate
+        // collision immediately emits locally, even for the same token.
+        op.imm = 1;
+        try t.expectEqual(1, try translate(cpu, &block, null, &limit, false, true, &flags, fake.fail));
+        try t.expectEqual(1 | 2, flags);
+        op.imm = 2;
+        try t.expectEqual(1, try translate(cpu, &block, null, &limit, false, true, &flags, fake.emit));
+        try t.expectEqual(1 | 16, flags);
+        try t.expectEqual(token, alternate.owner);
+        try t.expectEqual(0, primary.owner);
+    }
+    try t.expectEqual(Cell.Claim.acquired, primary.acquire(token, false));
+    defer primary.release();
+    // Exactly one contender can defer on a suspended primary producer.
+    try t.expectEqual(0, try translate(cpu, &block, null, &limit, false, true, &flags, fake.fail));
+    try t.expectEqual(1, try translate(cpu, &block, null, &limit, false, true, &flags, fake.emit));
+    try t.expectEqual(1 | 16, flags);
+    try t.expectEqual(token | 1, primary.owner);
+    try t.expectEqual(0, alternate.owner);
 }
