@@ -5,7 +5,7 @@ import {createEngine} from '../lib/index.mjs';
 import {createDebugger} from '../lib/debugger.mjs';
 
 const read = name => readFile(new URL('../zig-out/' + name, import.meta.url));
-const engine = await createEngine(await read('unoarm.wasm'));
+const engine = await createEngine(await read('unarm.wasm'));
 const d = createDebugger(engine, await read('countdown.elf'));
 const store = d.state().pc + 16n;
 d.setBreakpoint(store);

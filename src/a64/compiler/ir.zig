@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
-//! UnoARM's local IR. One slot per guest instruction, including eliminated
+//! UnARM's local IR. One slot per guest instruction, including eliminated
 //! writes. A flag producer can have two results even when Rd is XZR.
 //! Only the lifter and backend know how the decoder packs operands.
 

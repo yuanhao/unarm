@@ -1,4 +1,4 @@
-# Contributing to UnoARM
+# Contributing to UnARM
 
 Build with Zig 0.16.0 and Node 24. Run `npm run build`, `npm test` and `npm run test:cpu`. For CPU changes, run the differential checks with qemu-aarch64 and wasm-opt installed. Include your host CPU, Node version and any skipped checks. Keep upstream SPDX notices intact.
 
@@ -16,7 +16,7 @@ Build 422 (tag `build-422`) is the control for the ABI 7 engine. Keep a separate
 npm run build
 npm test
 npm run test:compiler -- -Dkwemu-learn-exit=true
-npm run test:compiler -- -Dunoarm-compact=true
+npm run test:compiler -- -Dunarm-compact=true
 npm run test:cpu
 npm run build:release
 npm pack --dry-run
@@ -35,19 +35,19 @@ The live site and Linux image are external integration checks. Keep the build, r
 
 Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
 
-The default SDK uses [proof-based IR selection](src/a64/compiler/proven.zig). Keep a local integer control with `npm run build:control` (`-Dunoarm-ir=false`). Use the historical tag for an exact reference build. Run `npm run test:default` for the focused compiler and SDK tests, the generated predicate comparison, both seeded program suites and fault and resume checks. It builds both SDKs first. The preview test commands rebuild each SDK before testing its output.
+The default SDK uses [proof-based IR selection](src/a64/compiler/proven.zig). Keep a local integer control with `npm run build:control` (`-Dunarm-ir=false`). Use the historical tag for an exact reference build. Run `npm run test:default` for the focused compiler and SDK tests, the generated predicate comparison, both seeded program suites and fault and resume checks. It builds both SDKs first. The preview test commands rebuild each SDK before testing its output.
 
 ```sh
 npm run build
 npm run build:control
 npm test
 npm run test:ir
-npm run test:compiler-fuzz -- --traps zig-out/ir/unoarm.wasm
-npm run test:cpu -- -Dunoarm-ir=true
+npm run test:compiler-fuzz -- --traps zig-out/ir/unarm.wasm
+npm run test:cpu -- -Dunarm-ir=true
 npm run test:selective
-npm run test:cpu -- -Dunoarm-selective=true
+npm run test:cpu -- -Dunarm-selective=true
 npm run bench:policy
-node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/ir/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unarm.wasm predicates zig-out/ir/unarm.wasm
 ```
 
 `test:ir` runs the focused compiler tests with exit learning enabled, the SDK tests and the normal seeded suite using the preview. The explicit trap command adds the second seeded suite. To check the default optimizer, omit the Wasm path as shown below. Each generates 8,000 programs by default, compiles on first entry and compares the full register file, remaining budget, retired count and event with the reference interpreter. The second suite also includes unallocated instruction encodings.
@@ -55,10 +55,10 @@ node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicate
 ```sh
 npm run test:compiler-fuzz
 npm run test:compiler-fuzz -- --traps
-node test/compiler-boundaries.mjs zig-out/unoarm.wasm
+node test/compiler-boundaries.mjs zig-out/unarm.wasm
 ```
 
-`test:selective` runs the focused compiler suite, SDK tests, both seeded suites and [boundary checks](test/compiler-boundaries.mjs). The boundary checks sweep W/X aliases, budget and resume points, faults, all 16 conditions and prefixes around the 12-value window limit. To run a quick check with another SDK, use `node test/compiler-boundaries.mjs --smoke path/to/unoarm.wasm`.
+`test:selective` runs the focused compiler suite, SDK tests, both seeded suites and [boundary checks](test/compiler-boundaries.mjs). The boundary checks sweep W/X aliases, budget and resume points, faults, all 16 conditions and prefixes around the 12-value window limit. To run a quick check with another SDK, use `node test/compiler-boundaries.mjs --smoke path/to/unarm.wasm`.
 
 When changing [the default](src/a64/compiler/proven.zig) or [heuristic selection](src/a64/compiler/policy.zig), add direct decision tests in [compiler/tests.zig](src/a64/compiler/tests.zig) and exercise the selected and rejected cases against the interpreter. Keep decisions independent of application identity. Compare identical ELF offsets with `npm run bench:policy -- program.elf offsets.json` before running the Linux and desktop checks. A smaller module alone does not establish a speedup.
 
@@ -68,9 +68,9 @@ Use the reported `caseSeed` with `SEED=<caseSeed> PROGRAMS=1` for one failing ca
 
 ```sh
 npm run test:multicore
-npm run test:cpu -- -Dunoarm-selective=true -Dunoarm-multicore=true
+npm run test:cpu -- -Dunarm-selective=true -Dunarm-multicore=true
 npm run build:selective
-node test/multicore.mjs --control zig-out/selective/unoarm.wasm
+node test/multicore.mjs --control zig-out/selective/unarm.wasm
 ```
 
 The [SDK test](test/multicore.mjs) alternates two ABI 7 CPU contexts, compares them with the reference interpreter, and repeats in an independent worker VM. A deliberate block-set collision moves a region guard. The test compares the consumer’s installed Wasm with a cold compilation, including every relocated operand. A guest store through a writable alias changes the executable code and then restores it. Keep the two-CPU Linux rewrite and permission tests as the concurrent check.

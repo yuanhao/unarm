@@ -10,9 +10,9 @@ After [installing the SDK](../README.md#install-the-sdk), save this as `repeat.m
 
 ```js
 import {readFile, writeFile} from 'node:fs/promises';
-import {createCodeCache, createEngine} from 'unoarm';
+import {createCodeCache, createEngine} from 'unarm';
 
-const load = name => readFile(new URL(import.meta.resolve('unoarm/' + name)));
+const load = name => readFile(new URL(import.meta.resolve('unarm/' + name)));
 const cache = createCodeCache({maxEntries: 128, maxBytes: 1024 * 1024});
 const path = './sum-code.bin';
 try {
@@ -45,7 +45,7 @@ The SDK can retain already compiled, identical entries during a restore. A guest
 Copy [the optional IndexedDB helper](../examples/cache-storage.mjs) into your app. It has one slot per origin. Choose a public build identifier that changes when the engine or application changes. A different identifier is treated as an empty slot. The last completed write wins.
 
 ```js
-import {createCodeCache, createEngine} from 'unoarm';
+import {createCodeCache, createEngine} from 'unarm';
 import {loadCode, saveCode, forgetCode} from './cache-storage.mjs';
 
 const cache = createCodeCache();

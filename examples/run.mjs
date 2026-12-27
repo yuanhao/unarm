@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { createEngine } from '../lib/index.mjs';
 
-const engine = await createEngine(await readFile(new URL('../zig-out/unoarm.wasm', import.meta.url)));
+const engine = await createEngine(await readFile(new URL('../zig-out/unarm.wasm', import.meta.url)));
 const argv = process.argv.slice(2);
 const program = await readFile(argv[0] ?? new URL('../zig-out/sum.elf', import.meta.url));
 const result = engine.run(program, {argv: argv.length ? argv : ['sum']});

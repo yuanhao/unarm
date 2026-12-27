@@ -1,4 +1,4 @@
-# Inside UnoARM
+# Inside UnARM
 
 [Getting started](../README.md) · [Compiler](#aarch64-optimizing-compiler) · [CPU integration](#cpu-integration-and-verification) · [Benchmarks](#regression-benchmarks)
 
@@ -14,7 +14,7 @@ The engine runs decoded ARM64 instructions while programs warm up. It compiles h
 
 The [baseline emitter](../src/a64/compiler/baseline.zig) accepts complete self-loops of 2–24 operations. It handles register moves, add, subtract, immediate logic and a final branch. An optional final flag producer uses the existing NZCV emitter. A memory operation, intermediate exit or unknown instruction routes the whole block through the ordinary compiler. Both paths use the same PC, poll, budget and invalidation machinery. A loop that fits the direct emitter can stay there. There is no forced recompilation of already installed loops.
 
-Enable `-Dunoarm-baseline=true` for direct emission at the normal threshold. Use `-Dunoarm-adaptive=true` to enable it with [earlier admission](../src/a64/compiler/adaptive.zig). Both options default to off. With the standard 131,072 instruction threshold, an eligible loop of up to 6, 12 or 24 operations can enter after a budget of 8,192, 16,384 or 32,768 instructions respectively. The engine rechecks at a completed batch of back edges, so a call can cross the target before promotion. Short or single-step runs may never reach a check. Host cost increases these budgets. An eager host or a disabled JIT keeps its existing behavior.
+Enable `-Dunarm-baseline=true` for direct emission at the normal threshold. Use `-Dunarm-adaptive=true` to enable it with [earlier admission](../src/a64/compiler/adaptive.zig). Both options default to off. With the standard 131,072 instruction threshold, an eligible loop of up to 6, 12 or 24 operations can enter after a budget of 8,192, 16,384 or 32,768 instructions respectively. The engine rechecks at a completed batch of back edges, so a call can cross the target before promotion. Short or single-step runs may never reach a check. Host cost increases these budgets. An eager host or a disabled JIT keeps its existing behavior.
 
 The feedback is cumulative per CPU. After 32 installations, more than one eviction per four installations stops early admission. After 64 entries, more than half returning to the interpreter also stops early admission. The compiler counts entries into installed modules, including chained execution as one call. Feedback changes when to compile. It never authorizes reuse of code or bypasses a guest check.
 
@@ -22,7 +22,7 @@ Run `npm run test:tiers` to compare the SDK, baseline and adaptive modes. [The t
 
 ## Decoded instruction groups
 
-The [dispatch planner](../src/a64/plan.zig) specializes 36 frequent pairs in the default engine. Other pairs use ordinary instruction handlers. The smaller switch bounds how much code a Wasm engine must optimize. Use `-Dunoarm-full-pairs=true` to cover all 142 pairs for comparison. That switch changes the set of pair tags. Use the `build-422` tag for the historical implementation.
+The [dispatch planner](../src/a64/plan.zig) specializes 36 frequent pairs in the default engine. Other pairs use ordinary instruction handlers. The smaller switch bounds how much code a Wasm engine must optimize. Use `-Dunarm-full-pairs=true` to cover all 142 pairs for comparison. That switch changes the set of pair tags. Use the `build-422` tag for the historical implementation.
 
 The decoded interpreter recognizes common pairs of adjacent ARM64 operations when it first decodes a block. For example, two loads can share one dispatch. A flag-setting second instruction can also include a following conditional exit. No Wasm module is generated for a group. This works in decoded mode and while JIT mode waits for a block to get hot.
 
@@ -33,13 +33,13 @@ Build a control with the same compiler and use the paired benchmark to isolate d
 ```sh
 npm run build
 sh scripts/engine.sh
-sh scripts/engine.sh sdk -Dunoarm-pairs=false --prefix zig-out/decoded-control
-ROUNDS=8 STEPS=50000000 npm run bench:decoded -- zig-out/decoded-control/unoarm.wasm
+sh scripts/engine.sh sdk -Dunarm-pairs=false --prefix zig-out/decoded-control
+ROUNDS=8 STEPS=50000000 npm run bench:decoded -- zig-out/decoded-control/unarm.wasm
 ```
 
 The benchmark alternates run order on five guest programs after a warm-up. It checks registers, status, instruction counts and output at the same budget with the JIT off. A negative elapsed change means the grouped interpreter took less time. Use the full guest to measure application startup separately.
 
-With `-Dkwemu-stats=true`, the harness prints logical operation counts and a separate `[unoarm-dispatch]` line. The extra counters occupy `op_hist[144..149]` in the Zig half-open range convention. They count dispatches, groups entered, second and third operations reached, and additions or subtractions with flags followed by a conditional side exit in a group. A group can stop after its first operation. The existing `-Dkwemu-fuse` shortcut runs only with statistics disabled. Use uninstrumented builds for timing.
+With `-Dkwemu-stats=true`, the harness prints logical operation counts and a separate `[unarm-dispatch]` line. The extra counters occupy `op_hist[144..149]` in the Zig half-open range convention. They count dispatches, groups entered, second and third operations reached, and additions or subtractions with flags followed by a conditional side exit in a group. A group can stop after its first operation. The existing `-Dkwemu-fuse` shortcut runs only with statistics disabled. Use uninstrumented builds for timing.
 
 ### Forwarding a load into a comparison
 
@@ -57,7 +57,7 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The SDK and ABI 7 libraries built from this checkout use UnoARM’s [proof-based compiler](../src/a64/compiler/proven.zig) by default. It runs inside the existing JIT and uses an [intermediate representation (IR)](../src/a64/compiler/ir.zig) to reason about registers and condition flags. The older v0.1.0 archives still use the [build 422 integer optimizer](../src/a64/jit/optimizer.zig).
+The SDK and ABI 7 libraries built from this checkout use UnARM’s [proof-based compiler](../src/a64/compiler/proven.zig) by default. It runs inside the existing JIT and uses an [intermediate representation (IR)](../src/a64/compiler/ir.zig) to reason about registers and condition flags. The older v0.1.0 archives still use the [build 422 integer optimizer](../src/a64/jit/optimizer.zig).
 
 The compiler checks the boundary of each integer run for a value, select or branch it might simplify. It analyzes at most twelve values and one conditional exit. It emits IR only when analysis resolves a branch or simplifies the operation at the boundary. For example, `CMP X5, X5` makes the following equality branch predictable. With `CMP X5, X6`, both inputs usually remain unknown. A failed proof leaves the emitter untouched so the integer optimizer or ordinary instruction emitter can handle the original instructions.
 
@@ -70,18 +70,18 @@ The default ABI 7 build optimizes register and memory access across blocks.
 - **Register allocation across blocks.** In a single-function region, [the allocator](../src/a64/compiler/region_inputs.zig) finds read-only inputs used in just one member. Different members can share the same Wasm local. Each member loads its own inputs on entry. Written registers and inputs read from multiple members keep separate locals. A loop between members can repeat loads, so code size alone cannot establish a speedup.
 - **Memory access checks.** When a register offset is a known integer, [the memory planner](../src/a64/jit/mem.zig) applies the decoded shifts and mask before grouping accesses. A shared guard checks the whole range with the required permissions. On failure, execution returns to the interpreter before the first access. Unknown values retain the usual per-access path.
 
-During a cycle, loading a read-only register once can save a load on each lap. The [region planner](../src/a64/compiler/region_inputs.zig) keeps such values in the prologue. Acyclic members can still share local slots. A constant offset or an invariant register index with LSL, UXTW or SXTW can reuse a checked address where the memory planner proves it safe. The first actual access still checks the address. A write to the base or index, a possible change to translation state or an ambiguous access prevents reuse. Compare with `-Dunoarm-region-reuse=false`.
+During a cycle, loading a read-only register once can save a load on each lap. The [region planner](../src/a64/compiler/region_inputs.zig) keeps such values in the prologue. Acyclic members can still share local slots. A constant offset or an invariant register index with LSL, UXTW or SXTW can reuse a checked address where the memory planner proves it safe. The first actual access still checks the address. A write to the base or index, a possible change to translation state or an ambiguous access prevents reuse. Compare with `-Dunarm-region-reuse=false`.
 
 The compiler also replaces adjacent `local.set` and `local.get` of the same short local with `local.tee` when the emitter recorded the exact end of the store. JIT admission, the CPU ABI and worker sharing defaults stay the same. The decision uses only decoded instructions and operands.
 
 | Compiler | Build | Output |
 | --- | --- | --- |
-| Default | `npm run build` | `zig-out/unoarm.wasm` |
-| Build 422 integer policy | `npm run build:control` | `zig-out/integer-control/unoarm.wasm` |
-| Direct baseline and adaptive admission | `npm run build:tiers` | `zig-out/baseline/unoarm.wasm` and `zig-out/adaptive/unoarm.wasm` |
-| Full IR | `npm run build:ir` | `zig-out/ir/unoarm.wasm` |
-| Selective IR | `npm run build:selective` | `zig-out/selective/unoarm.wasm` |
-| Selective IR with CPU sharing | `npm run build:multicore` | `zig-out/multicore/unoarm.wasm` |
+| Default | `npm run build` | `zig-out/unarm.wasm` |
+| Build 422 integer policy | `npm run build:control` | `zig-out/integer-control/unarm.wasm` |
+| Direct baseline and adaptive admission | `npm run build:tiers` | `zig-out/baseline/unarm.wasm` and `zig-out/adaptive/unarm.wasm` |
+| Full IR | `npm run build:ir` | `zig-out/ir/unarm.wasm` |
+| Selective IR | `npm run build:selective` | `zig-out/selective/unarm.wasm` |
+| Selective IR with CPU sharing | `npm run build:multicore` | `zig-out/multicore/unarm.wasm` |
 
 New local packages and the offline demo use the default SDK. Pass the bytes of any optional SDK to `createEngine` to try it. All builds can coexist in one checkout.
 
@@ -102,8 +102,8 @@ For simple multiplies the direct path skips the zero addend. A negated product s
 For example, `CMP X5, X5` makes the following equality branch predictable. Comparing X5 with X6 normally needs both runtime inputs. Compare the decisions with these commands.
 
 ```sh
-zig build inspect-ir -Dunoarm-selective=true -- eb0500bf 54000040
-zig build inspect-ir -Dunoarm-selective=true -- eb0600bf 54000040
+zig build inspect-ir -Dunarm-selective=true -- eb0500bf 54000040
+zig build inspect-ir -Dunarm-selective=true -- eb0600bf 54000040
 ```
 
 Compare generated code and final state against the integer control. The preview tests rebuild their respective SDKs.
@@ -111,15 +111,15 @@ Compare generated code and final state against the integer control. The preview 
 ```sh
 npm run build
 npm run build:control
-node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates
+node examples/compare-compiler.mjs zig-out/integer-control/unarm.wasm predicates
 npm run test:ir
 npm run test:selective
-node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/ir/unoarm.wasm
-node examples/compare-compiler.mjs zig-out/integer-control/unoarm.wasm predicates zig-out/selective/unoarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unarm.wasm predicates zig-out/ir/unarm.wasm
+node examples/compare-compiler.mjs zig-out/integer-control/unarm.wasm predicates zig-out/selective/unarm.wasm
 npm run bench:policy
 ```
 
-Use `-Dunoarm-ir=false` to restore the build 422 policy. Passing `-Dunoarm-selective=false` alone also selects that policy. Passing `-Dunoarm-compact=true` alone selects the earlier compact experiment. Leave these flags unset for the default. In Zig, `-Dunoarm-selective=true` enables IR and the policy together. For full IR use `-Dunoarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
+Use `-Dunarm-ir=false` to restore the build 422 policy. Passing `-Dunarm-selective=false` alone also selects that policy. Passing `-Dunarm-compact=true` alone selects the earlier compact experiment. Leave these flags unset for the default. In Zig, `-Dunarm-selective=true` enables IR and the policy together. For full IR use `-Dunarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
 
 ### Reuse translations across CPU workers
 
@@ -131,11 +131,11 @@ While compilation is in progress, another CPU can change guest mappings. The sha
 
 A v1 region records the byte offsets of its block index, op guard and generation load. A receiving CPU can bind another way of the same block set if every encoding still fits. Otherwise it emits locally. V2 requires identical block indices. After local tenure, the CPU writes the full op numbers and runs the normal page generation, invalidation, permission, interrupt and budget checks. No cache claim spans a host call.
 
-Build the SDK with `npm run build:multicore` or run `npm run test:multicore`. This SDK exercises multiple CPU contexts within one Wasm instance. Separate calls to `createEngine` have independent memory. For concurrent workers, build the shared-memory kernel archive with `sh scripts/unkernel.sh "$kernel" --multicore`. It enables selective IR in both archives and adds `-Dunoarm-multicore=true` only to SMP. Sharing remains opt-in.
+Build the SDK with `npm run build:multicore` or run `npm run test:multicore`. This SDK exercises multiple CPU contexts within one Wasm instance. Separate calls to `createEngine` have independent memory. For concurrent workers, build the shared-memory kernel archive with `sh scripts/unkernel.sh "$kernel" --multicore`. It enables selective IR in both archives and adds `-Dunarm-multicore=true` only to SMP. Sharing remains opt-in.
 
 ### Inspect a compilation
 
-The inspector follows the same proof checks as the default compiler. Pass `-Dunoarm-ir=true` for full IR, `-Dunoarm-selective=true` for the heuristic policy or `-Dunoarm-ir=false` for the integer control. It does not execute the words or require a guest image.
+The inspector follows the same proof checks as the default compiler. Pass `-Dunarm-ir=true` for full IR, `-Dunarm-selective=true` for the heuristic policy or `-Dunarm-ir=false` for the integer control. It does not execute the words or require a guest image.
 
 ```sh
 zig build inspect-ir -- 12800000 3100041f 9a820023 54000042
@@ -188,7 +188,7 @@ The [compiler tests](../src/a64/compiler/tests.zig) inspect the IR directly and 
 
 Memory operations, system registers, vector instructions, helpers and other unsupported operations end a window. Every register and the flags remain observable on exit. The backend uses the existing lazy flag emitter for unknown arithmetic results. Even a proven branch must preserve interrupt polls, instruction charges, code validity and precise side exits. No guest values flow across an independently enterable region member. The original decoded operations stay immutable.
 
-The compiler shares kwemu's decoder, register layout, region builder and Wasm runtime. The reference interpreter continues to provide an independent oracle. For a comparison with all window optimizations disabled, use `-Dunoarm-optimize=false` with both IR options off. The release control is documented in [CONTRIBUTING.md](../CONTRIBUTING.md#release-checks).
+The compiler shares kwemu's decoder, register layout, region builder and Wasm runtime. The reference interpreter continues to provide an independent oracle. For a comparison with all window optimizations disabled, use `-Dunarm-optimize=false` with both IR options off. The release control is documented in [CONTRIBUTING.md](../CONTRIBUTING.md#release-checks).
 
 In a learned region with several indirect branch sites, a shared sequence of full-width PC comparisons can replace separate target lists. Each matching address branches to the ordinary checked entry. A miss returns to the host dispatcher. Hints predict a target but cannot authorize a transfer. Regions in the v2 format and the nested path layout keep their existing dispatch strategy.
 
@@ -198,18 +198,18 @@ Build an otherwise identical baseline to check code size and run alternating mea
 npm run build
 npm test
 npm run test:compiler
-npm run test:compiler -- -Dunoarm-compact=true
-sh scripts/engine.sh sdk -Dunoarm-optimize=false --prefix zig-out/control
-node examples/compare-compiler.mjs zig-out/control/unoarm.wasm
+npm run test:compiler -- -Dunarm-compact=true
+sh scripts/engine.sh sdk -Dunarm-optimize=false --prefix zig-out/control
+node examples/compare-compiler.mjs zig-out/control/unarm.wasm
 npm run test:compiler-fuzz
 sh scripts/engine.sh
-ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
-CHAIN=1 ROUNDS=4 node examples/bench.mjs zig-out/control/unoarm.wasm
+ROUNDS=4 node examples/bench.mjs zig-out/control/unarm.wasm
+CHAIN=1 ROUNDS=4 node examples/bench.mjs zig-out/control/unarm.wasm
 ```
 
 The [integer fixture](../examples/integer.S) deliberately repeats calculations. The [predicate fixture](../examples/predicates.S) includes a constant conditional exit and a runtime loop branch. Both size comparisons check that the optimizer changes generated code and preserves final state. Measure application speed separately. The CPU test suite compares generated code with the reference interpreter at instruction budgets and fault boundaries, checks changing branch targets, and runs seeded mixed-width programs.
 
-The optional `-Dunoarm-compact=true` selector combines consecutive immediate operations on the same destination when the width permits it. It also keeps wide constants in locals when cheaper, uses short Wasm encodings and replaces adjacent local.set / local.get pairs with local.tee. This experiment requires the optimizer. Leave it off to reproduce the regular optimizing build.
+The optional `-Dunarm-compact=true` selector combines consecutive immediate operations on the same destination when the width permits it. It also keeps wide constants in locals when cheaper, uses short Wasm encodings and replaces adjacent local.set / local.get pairs with local.tee. This experiment requires the optimizer. Leave it off to reproduce the regular optimizing build.
 
 ### Replay compiler inputs
 
@@ -237,7 +237,7 @@ To isolate mapping conflicts, save the previous SDK Wasm from the control checko
 
 ```sh
 npm run build
-ROUNDS=10 npm run bench:translations -- /path/to/control/unoarm.wasm
+ROUNDS=10 npm run bench:translations -- /path/to/control/unarm.wasm
 ```
 
 The [three-page loop](../examples/translations.S) executes the same eight instructions per lap except on the last lap. Spacing the pages by 64 KiB gives each a different set. Spacing them by 1 MiB maps all three pages to one two-way set in the previous engine. Each layout runs in decoded mode and JIT mode. The test checks the final sum, exact retired instruction count, all exposed registers, status and output, then reports paired elapsed changes after a warm-up. Negative values mean less elapsed time. The conflict layout deliberately isolates one cost. Measure application startup separately.
@@ -254,28 +254,28 @@ The first command builds the SDK and its example programs. The CPU test builds t
 
 The benchmark runs five checksum-verified workloads. It times execution after loading each guest, including any JIT compilation. To compare engines, pass a second SDK-compatible Wasm file with `npm run bench -- /path/to/control.wasm`. The script alternates run order. Use `CHAIN=1 npm run bench` to measure chained transfers. Record the machine, Node architecture and version along with the JSON lines.
 
-## Use UnoARM in unkernel
+## Use UnARM in unkernel
 
-For **unkernel ABI 9**, follow the [source adapter guide](../compat/abi9/README.md). It builds UnoARM’s compiler into a staged copy of the newer upstream CPU, retaining the upstream memory layout, faults and atomics.
+For **unkernel ABI 9**, follow the [source adapter guide](../compat/abi9/README.md). It builds UnARM’s compiler into a staged copy of the newer upstream CPU, retaining the upstream memory layout, faults and atomics.
 
 The standalone CPU and the commands below target **CPU ABI 7**. The kernel tree, both CPU archives and the JavaScript host must agree on the CPU interface. See [NOTICE.md](../NOTICE.md) for the source revision. The [C interface](../include/kw_emu.h) covers guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns scheduling. The standalone syscall runner is separate from the archive.
 
-With a compatible unkernel checkout and its normal kernel toolchain, run these commands from UnoARM on the kernel build machine.
+With a compatible unkernel checkout and its normal kernel toolchain, run these commands from UnARM on the kernel build machine.
 
 ```sh
 kernel=/path/to/unkernel
-unoarm="$PWD"
+unarm="$PWD"
 sh scripts/unkernel.sh "$kernel"
-export KWEMU="$unoarm/zig-out/up/lib/libkwemu.a"
-export KWEMU_SMP="$unoarm/zig-out/smp/lib/libkwemu.a"
+export KWEMU="$unarm/zig-out/up/lib/libkwemu.a"
+export KWEMU_SMP="$unarm/zig-out/smp/lib/libkwemu.a"
 cd "$kernel"
 kernel/build.sh kernel
 kernel/build.sh smp
 ```
 
-Use `sh scripts/unkernel.sh "$kernel" --control` for a build 422 policy comparison in `zig-out/integer-control`. For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective`, `zig-out/ir` and `zig-out/multicore`, separate from the release archives.
+Use `sh scripts/unkernel.sh "$kernel" --control` for a build 422 policy comparison in `zig-out/integer-control`. For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective`, `zig-out/ir` and `zig-out/multicore`, separate from the release archives.
 
-The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
+The helper compares both C headers before building. It writes the two libraries under UnARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 
 ## Regression benchmarks
 
@@ -284,7 +284,7 @@ See [the release checks](../CONTRIBUTING.md#release-checks) and [paired Linux be
 ### Replay identical ARM64 work
 
 After `npm run build`, use `npm run bench:replay` for a same-build control.
-Supply `npm run bench:replay -- /path/to/control/unoarm.wasm` to compare a
+Supply `npm run bench:replay -- /path/to/control/unarm.wasm` to compare a
 second trusted ABI 7 SDK build with the local engine. The control appears
 first in each output array. A negative paired percentage means the local
 engine completed the same work in less time.

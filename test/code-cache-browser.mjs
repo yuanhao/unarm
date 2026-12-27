@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 
-const origin = 'https://unoarm.test';
+const origin = 'https://unarm.test';
 const assets = new Set(['lib/index.mjs','lib/jit.mjs','lib/code-cache.mjs',
-  'examples/cache-storage.mjs','zig-out/unoarm.wasm','zig-out/sum.elf']);
+  'examples/cache-storage.mjs','zig-out/unarm.wasm','zig-out/sum.elf']);
 const browser = await chromium.launch({channel:process.env.CHROME_CHANNEL || undefined});
 try {
   const context = await browser.newContext({serviceWorkers:'block'});
@@ -35,7 +35,7 @@ try {
       const loaded = await loadCode(cache, 'test-build', {maxModules:0});
       const before = cache.stats();
       const batch = await cache.warmup({maxModules:1});
-      const engine = await createEngine(await bytes('unoarm.wasm'), {cache});
+      const engine = await createEngine(await bytes('unarm.wasm'), {cache});
       const guest = engine.run(await bytes('sum.elf'));
       if (phase === 'save') await saveCode(cache, 'test-build');
       if (phase === 'load') await forgetCode();

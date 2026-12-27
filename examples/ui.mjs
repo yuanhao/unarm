@@ -131,7 +131,7 @@ worker.onmessage = ({data}) => {
   if (data.record) {
     const a = element('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data.record)], {type:'application/json'}));
-    a.download = 'unoarm-' + data.record.instructions + '.json';
+    a.download = 'unarm-' + data.record.instructions + '.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     controls();

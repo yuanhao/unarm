@@ -8,16 +8,16 @@ out="$root/zig-out"
 compiler=
 multicore=false
 if [ "$#" -eq 2 ] && [ "$2" = --control ]; then
-  compiler=-Dunoarm-ir=false
+  compiler=-Dunarm-ir=false
   out="$out/integer-control"
 elif [ "$#" -eq 2 ] && [ "$2" = --ir ]; then
-  compiler=-Dunoarm-ir=true
+  compiler=-Dunarm-ir=true
   out="$out/ir"
 elif [ "$#" -eq 2 ] && [ "$2" = --selective ]; then
-  compiler=-Dunoarm-selective=true
+  compiler=-Dunarm-selective=true
   out="$out/selective"
 elif [ "$#" -eq 2 ] && [ "$2" = --multicore ]; then
-  compiler=-Dunoarm-selective=true
+  compiler=-Dunarm-selective=true
   multicore=true
   out="$out/multicore"
 elif [ "$#" -ne 1 ]; then
@@ -39,7 +39,7 @@ for target in up smp; do
     atomics=true
     share=$multicore
   fi
-  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-interactive=true -Dkwemu-atomics="$atomics" "$@" -Dunoarm-multicore="$share" --prefix "$out/$target"
+  sh scripts/engine.sh cpu -Dkwemu-jit=true -Dkwemu-interactive=true -Dkwemu-atomics="$atomics" "$@" -Dunarm-multicore="$share" --prefix "$out/$target"
   test -s "$out/$target/lib/libkwemu.a"
 done
 printf 'KWEMU=%s\nKWEMU_SMP=%s\n' "$out/up/lib/libkwemu.a" "$out/smp/lib/libkwemu.a"

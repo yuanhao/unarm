@@ -4,7 +4,7 @@
 // Only the SDK's checked byte snapshot goes into IndexedDB.
 function transaction(mode, action) {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('unoarm-code-v1', 1);
+    const open = indexedDB.open('unarm-code-v1', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('code');
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {

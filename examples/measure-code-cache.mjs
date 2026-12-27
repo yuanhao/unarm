@@ -16,7 +16,7 @@ const repeats = setting('REPEATS', 3, 2, 10);
 const rounds = setting('ROUNDS', 5, 2, 20);
 const fill = setting('FILL', 32, 0, 128);
 const stale = setting('STALE', 0, 0, 1);
-const arm = process.env.UNOARM_CACHE_TRIAL;
+const arm = process.env.UNARM_CACHE_TRIAL;
 const args = process.argv.slice(2);
 const kbench = args[0] === '--kbench';
 if (kbench) args.shift();
@@ -26,7 +26,7 @@ const baseline = args[1] && pathToFileURL(args[1]);
 const host = arm === 'eager' && baseline ? baseline : new URL('../lib/index.mjs', import.meta.url);
 const {createCodeCache, createEngine} = await import(host);
 const file = name => read(new URL('../zig-out/' + name, import.meta.url));
-const wasm = file('unoarm.wasm'), sum = file('sum.elf');
+const wasm = file('unarm.wasm'), sum = file('sum.elf');
 const module = await WebAssembly.compile(wasm);
 const jobs = [];
 if (kbench) {
@@ -147,7 +147,7 @@ if (arm) {
     for (const name of order) {
       const data = execFileSync(process.execPath,[fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
         input:['off','cold'].includes(name) ? Buffer.alloc(0) : snapshot,
-        env:{...process.env,UNOARM_CACHE_TRIAL:name}, timeout:300_000,
+        env:{...process.env,UNARM_CACHE_TRIAL:name}, timeout:300_000,
       });
       const result = JSON.parse(data);
       assert.deepEqual(result.reference, reference);

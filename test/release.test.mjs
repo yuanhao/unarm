@@ -9,15 +9,19 @@ const pkg = JSON.parse(text('package.json'));
 
 test('candidate identity agrees across SDK, debugger, source and install guide', () => {
   assert.equal(pkg.private, true);
+  assert.equal(pkg.name, 'unarm');
+  assert.equal(pkg.repository.url, 'git+https://github.com/yuanhao/unarm.git');
+  assert.equal(pkg.exports['./engine.wasm'], './zig-out/unarm.wasm');
+  assert.ok(text('build.zig.zon').includes('.name = .unarm,'));
   assert.match(pkg.version, /^\d+\.\d+\.\d+-rc\.\d+$/);
   assert.ok(text('build.zig.zon').includes('.version = "' + pkg.version + '"'));
-  assert.ok(text('index.html').includes('UnoARM ' + pkg.version + ' ·'));
-  assert.ok(text('README.md').includes('unoarm-' + pkg.version + '.tgz'));
+  assert.ok(text('index.html').includes('UnARM ' + pkg.version + ' ·'));
+  assert.ok(text('README.md').includes('unarm-' + pkg.version + '.tgz'));
 });
 
 test('production SDK has no dependencies or install hooks', () => {
   for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies'])
     assert.deepEqual(Object.keys(pkg[key] ?? {}), []);
   for (const key of ['preinstall', 'install', 'postinstall']) assert.equal(pkg.scripts[key], undefined);
-  assert.equal(pkg.bin.unoarm, './examples/run.mjs');
+  assert.equal(pkg.bin.unarm, './examples/run.mjs');
 });

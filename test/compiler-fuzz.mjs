@@ -64,7 +64,7 @@ function branch(delta) {
     (random(32) << 19) | ((delta & 0x3fff) << 5) | reg();
 }
 
-const module = await WebAssembly.compile(await readFile(paths[0] ?? new URL('../zig-out/unoarm.wasm', import.meta.url)));
+const module = await WebAssembly.compile(await readFile(paths[0] ?? new URL('../zig-out/unarm.wasm', import.meta.url)));
 const jit = makeJit(true, true);
 const env = {
   host_write() { throw new Error('unexpected guest output'); },

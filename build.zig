@@ -43,25 +43,25 @@ pub fn build(b: *std.Build) void {
     // tests build a JIT-enabled harness and unit-test module regardless.
     const jit = b.option(bool, "kwemu-jit", "kwemu: wasm JIT tier, needs the unkernel.kw_host_jit_* host imports (default: false)") orelse false;
     const jit_threshold = b.option(u32, "kwemu-jit-threshold", "kwemu: retired instructions in a block before it is compiled (default: 131072)") orelse 1 << 17;
-    const optimize_a64 = b.option(bool, "unoarm-optimize", "Optimize A64 integer runs before emitting Wasm") orelse true;
-    const full_pairs = b.option(bool, "unoarm-full-pairs", "Inline the extended ARM64 pair set for comparison") orelse false;
-    const adaptive = b.option(bool, "unoarm-adaptive", "Adapt admission to loop cost and code cache pressure") orelse false;
-    const baseline = b.option(bool, "unoarm-baseline", "Lower short register-only ARM64 loops directly to Wasm") orelse adaptive;
+    const optimize_a64 = b.option(bool, "unarm-optimize", "Optimize A64 integer runs before emitting Wasm") orelse true;
+    const full_pairs = b.option(bool, "unarm-full-pairs", "Inline the extended ARM64 pair set for comparison") orelse false;
+    const adaptive = b.option(bool, "unarm-adaptive", "Adapt admission to loop cost and code cache pressure") orelse false;
+    const baseline = b.option(bool, "unarm-baseline", "Lower short register-only ARM64 loops directly to Wasm") orelse adaptive;
     if (adaptive and !baseline) @panic("adaptive admission requires the baseline compiler");
-    if (baseline and !optimize_a64) @panic("baseline requires -Dunoarm-optimize=true");
-    const multicore = b.option(bool, "unoarm-multicore", "Coordinate A64 translation and share Wasm templates within a VM") orelse false;
-    const compact_a64 = b.option(bool, "unoarm-compact", "Use compact Wasm selection in the optimizing compiler") orelse false;
-    if (compact_a64 and !optimize_a64) @panic("compact selection requires -Dunoarm-optimize=true");
+    if (baseline and !optimize_a64) @panic("baseline requires -Dunarm-optimize=true");
+    const multicore = b.option(bool, "unarm-multicore", "Coordinate A64 translation and share Wasm templates within a VM") orelse false;
+    const compact_a64 = b.option(bool, "unarm-compact", "Use compact Wasm selection in the optimizing compiler") orelse false;
+    if (compact_a64 and !optimize_a64) @panic("compact selection requires -Dunarm-optimize=true");
     // Omitted flags choose the proof-gated pipeline. Preserve existing explicit
     // experiments, including false as an opt-out for the build 422 control.
-    const selective = b.option(bool, "unoarm-selective", "Use the broader heuristic IR policy");
-    const ir = b.option(bool, "unoarm-ir", "Force full IR (true) or the build 422 integer optimizer (false)");
+    const selective = b.option(bool, "unarm-selective", "Use the broader heuristic IR policy");
+    const ir = b.option(bool, "unarm-ir", "Force full IR (true) or the build 422 integer optimizer (false)");
     const proven_ir = optimize_a64 and !compact_a64 and ir == null and selective == null;
-    const region_reuse = (b.option(bool, "unoarm-region-reuse", "Reuse loop inputs and checked addresses across ARM64 blocks") orelse true) and proven_ir;
+    const region_reuse = (b.option(bool, "unarm-region-reuse", "Reuse loop inputs and checked addresses across ARM64 blocks") orelse true) and proven_ir;
     const selective_ir = selective orelse false;
-    const unoarm_ir = ir orelse (proven_ir or selective_ir);
-    if (selective_ir and !unoarm_ir) @panic("selective compilation requires the IR compiler");
-    if (unoarm_ir and !optimize_a64) @panic("the IR compiler requires -Dunoarm-optimize=true");
+    const unarm_ir = ir orelse (proven_ir or selective_ir);
+    if (selective_ir and !unarm_ir) @panic("selective compilation requires the IR compiler");
+    if (unarm_ir and !optimize_a64) @panic("the IR compiler requires -Dunarm-optimize=true");
     const jit_targets = b.option(u32, "kwemu-jit-targets", "kwemu: max inline JIT targets per indirect branch (default 16)") orelse 16;
     if (jit_targets > 16) @panic("kwemu-jit-targets must be 0..16");
     const path_engine = b.option(PathEngine, "kwemu-path", "ARM64 path compiler (off, direct, structured)") orelse .off;
@@ -74,7 +74,7 @@ pub fn build(b: *std.Build) void {
     const predecode = b.option(bool, "kwemu-predecode", "kwemu: revalidate A64 remaps and reuse intact ops from the previous nursery (JIT builds)") orelse false;
     const interactive = b.option(bool, "kwemu-interactive", "kwemu: allow the host to accelerate JIT admission during interaction") orelse false;
     const runs = b.option(bool, "kwemu-runs", "kwemu: interpret A64 paired load, paired store and move runs with one dispatch") orelse false;
-    const pairs = b.option(bool, "unoarm-pairs", "Cache short A64 instruction groups before JIT compilation") orelse true;
+    const pairs = b.option(bool, "unarm-pairs", "Cache short A64 instruction groups before JIT compilation") orelse true;
     const fuse = b.option(bool, "kwemu-fuse", "kwemu: dispatch a consecutive A64 flag operation and conditional side exit together") orelse false;
     const jit_region = b.option(u32, "kwemu-jit-region", "kwemu: limit blocks per JIT region (1..16, default 16)") orelse 16;
     if (jit_region == 0 or jit_region > 16) @panic("kwemu-jit-region must be 1..16");
@@ -97,8 +97,8 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, baseline, adaptive, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, baseline, adaptive, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, baseline, adaptive, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unarm_ir, selective_ir, proven_ir, region_reuse, full_pairs, baseline, adaptive, multicore, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -167,8 +167,8 @@ pub fn build(b: *std.Build) void {
     harness_jit.rdynamic = true;
     harness_jit.export_table = true;
     harness_jit.root_module.linkLibrary(lib_wasm_jit);
-    const sdk = b.step("sdk", "Build the embeddable UnoARM engine only");
-    sdk.dependOn(&b.addInstallFile(harness_jit.getEmittedBin(), "unoarm.wasm").step);
+    const sdk = b.step("sdk", "Build the embeddable UnARM engine only");
+    sdk.dependOn(&b.addInstallFile(harness_jit.getEmittedBin(), "unarm.wasm").step);
     b.step("cpu", "Build only the kernel-compatible CPU archive").dependOn(&b.addInstallArtifact(lib_wasm, .{}).step);
     b.installArtifact(harness_jit); // zig-out/bin/kwemu-harness-jit.wasm
     // The object a kernel links with the JIT (kernel/build.sh's default), so
@@ -201,7 +201,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(a64_classify);
 
     const inspect = b.addExecutable(.{
-        .name = "unoarm-inspect-ir",
+        .name = "unarm-inspect-ir",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/inspect_ir.zig"),
             .target = b.graph.host,
@@ -279,7 +279,7 @@ pub fn build(b: *std.Build) void {
     // A quick compiler loop for contributors. The full suite above also
     // selects these tests and runs them under all JIT host configurations.
     const compiler_tests = b.addTest(.{
-        .name = "unoarm-compiler-tests",
+        .name = "unarm-compiler-tests",
         .root_module = unit_a64_wasm.root_module,
         .test_runner = .{ .path = b.path("src/test_runner_wasm.zig"), .mode = .simple },
         .filters = &.{ "a64 jit optimizing compiler", "a64 jit path:", "a64 tier: decoded", "a64 tier: a costly side exit" },
@@ -290,7 +290,7 @@ pub fn build(b: *std.Build) void {
     const compiler_run = b.addSystemCommand(&.{"node"});
     compiler_run.addFileArg(b.path("test/kwemu-unit-wasm.mjs"));
     compiler_run.addFileArg(compiler_tests.getEmittedBin());
-    compiler_run.addArgs(&.{ "--name", "unoarm-compiler" });
+    compiler_run.addArgs(&.{ "--name", "unarm-compiler" });
     compiler_run.has_side_effects = true;
     b.step("test-compiler", "Run A64 integer compiler and path tests in Wasm").dependOn(&compiler_run.step);
 
@@ -349,7 +349,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unoarm_ir: bool, selective_ir: bool, proven_ir: bool, region_reuse: bool, full_pairs: bool, baseline: bool, adaptive: bool, multicore: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unarm_ir: bool, selective_ir: bool, proven_ir: bool, region_reuse: bool, full_pairs: bool, baseline: bool, adaptive: bool, multicore: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -372,7 +372,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "jit_narrow", jit_narrow);
     o.addOption(bool, "compact_a64", compact_a64);
     o.addOption(bool, "optimize_a64", optimize_a64);
-    o.addOption(bool, "unoarm_ir", unoarm_ir);
+    o.addOption(bool, "unarm_ir", unarm_ir);
     o.addOption(bool, "selective_ir", selective_ir);
     o.addOption(bool, "proven_ir", proven_ir);
     o.addOption(bool, "region_reuse", region_reuse);

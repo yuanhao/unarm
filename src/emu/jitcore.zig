@@ -35,7 +35,7 @@
 //!       2^`max_cost_shift` (`costShift`; 1 = the built-in one again). flags
 //!       bit 0 (`compile_warm`): f(x, 0, irqp, jl) returns 0 at once, so the
 //!       host may call it to make a lazy engine compile f inside the call.
-//!       With -Dunoarm-multicore, informational bits 1..5 report a template
+//!       With -Dunarm-multicore, informational bits 1..5 report a template
 //!       hit, foreign CPU hit, region, busy fallback or publication respectively.
 //!       The host still compiles, binds, warms and frees its own local slot.
 //!   kw_host_jit_free(slot: u32)

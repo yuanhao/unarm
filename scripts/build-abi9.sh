@@ -42,7 +42,7 @@ if [ -e "$out" ] || [ -L "$out" ]; then
     exit 1
 fi
 mkdir -p "$(dirname "$out")"
-work=$(mktemp -d "$(dirname "$out")/.unoarm.XXXXXXXX")
+work=$(mktemp -d "$(dirname "$out")/.unarm.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 (
     cd "$work"
@@ -60,7 +60,7 @@ trap 'rm -rf "$work"' EXIT
     # The kernel hashes both archives. Use a fixed member name so a
     # temporary Zig cache path never changes that identity.
     build_abi9() {
-        zig build "$@" -Dunoarm-mode="$mode" -Dunoarm-baseline="$baseline" -Dunoarm-adaptive="$adaptive" -j"${JOBS:-2}"
+        zig build "$@" -Dunarm-mode="$mode" -Dunarm-baseline="$baseline" -Dunarm-adaptive="$adaptive" -j"${JOBS:-2}"
     }
     for variant in up smp; do
         atomics=false
@@ -69,16 +69,16 @@ trap 'rm -rf "$work"' EXIT
             atomics=true
             sharing=$multicore
         fi
-        build_abi9 abi9-cpu -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dunoarm-multicore="$sharing" --prefix "$variant"
+        build_abi9 abi9-cpu -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dunarm-multicore="$sharing" --prefix "$variant"
         mkdir -p "pair/$variant/lib"
         zig ar rcsD "pair/$variant/lib/libkwemu.a" "$variant/lib/kwemu.o"
-        build_abi9 abi9-harness -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dunoarm-multicore="$sharing" -Dabi9-prebuilt=true --prefix "pair/$variant"
+        build_abi9 abi9-harness -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dunarm-multicore="$sharing" -Dabi9-prebuilt=true --prefix "pair/$variant"
     done
     cmp include/kw_emu.h "$src/include/kw_emu.h"
     printf '{"mode":"%s","baseline":%s,"adaptive":%s,"multicore":%s}\n' "$mode" "$baseline" "$adaptive" "$multicore" > pair/policy.json
     node "$root/compat/abi9/verify.mjs" pair --record
     if "$test_all"; then
-        build_abi9 test -Dunoarm-multicore="$multicore"
+        build_abi9 test -Dunarm-multicore="$multicore"
     fi
 )
 mv "$work/pair" "$out"

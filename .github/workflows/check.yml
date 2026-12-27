@@ -1,4 +1,4 @@
-name: UnoARM checks
+name: UnARM checks
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: unoarm-check-${{ github.event.pull_request.number || github.ref }}
+  group: unarm-check-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -48,6 +48,6 @@ jobs:
           # Binaryen's CLI payload is CommonJS inside a module package.
           install -m 755 node_modules/binaryen/bin/wasm-opt "$RUNNER_TEMP/wasm-opt.cjs"
       - name: Check CPU, SDK, installed CLI and offline Chromium debugger
-        run: WASM_OPT="$RUNNER_TEMP/wasm-opt.cjs" npm run release:local -- "$RUNNER_TEMP/unoarm-bundle"
+        run: WASM_OPT="$RUNNER_TEMP/wasm-opt.cjs" npm run release:local -- "$RUNNER_TEMP/unarm-bundle"
       - name: Rebuild from the commit and compare all files
-        run: npm run release:verify -- "$RUNNER_TEMP/unoarm-bundle"
+        run: npm run release:verify -- "$RUNNER_TEMP/unarm-bundle"

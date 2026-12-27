@@ -478,7 +478,7 @@ pub const Machine = struct {
         // Mixing these into the denominator would misreport op shares.
         const hist = st[11..][0..144];
         const groups = st[11 + 144 ..][0..5];
-        m.print("[unoarm-dispatch] dispatches={d} groups={d} second={d} third={d} adds_branch={d}\n", .{
+        m.print("[unarm-dispatch] dispatches={d} groups={d} second={d} third={d} adds_branch={d}\n", .{
             groups[0], groups[1], groups[2], groups[3], groups[4],
         });
         var total: u64 = 0;

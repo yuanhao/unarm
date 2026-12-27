@@ -10,7 +10,7 @@ const rounds = Number(process.env.ROUNDS ?? 6);
 assert(Number.isSafeInteger(rounds) && rounds >= 2 && rounds % 2 === 0, 'Use an even number of ROUNDS');
 if (process.argv.length !== 3) throw Error('Provide the control Wasm module path');
 const control = await createEngine(await readFile(process.argv[2]));
-const engines = [['control', control], ['candidate', await createEngine(await read('unoarm.wasm'))]];
+const engines = [['control', control], ['candidate', await createEngine(await read('unarm.wasm'))]];
 const elf = await read('trace-warmup.elf');
 const budget = 50_000_000;
 const lengths = [512, 1088, 2048, 2112, 3072, 4096, 4224, 6144, 8192, 8448, 16384];

@@ -1,4 +1,4 @@
-# Running static ARM64 Linux programs in UnoARM
+# Running static ARM64 Linux programs in UnARM
 
 The standalone SDK runs a single trusted, statically linked little-endian AArch64 executable. It builds a Linux-style initial stack, translates the program's instructions and handles a subset of system calls. A browser worker and Node use the same Wasm module. There is no Linux image to download for this example.
 

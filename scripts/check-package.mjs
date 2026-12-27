@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createEngine} from '../lib/index.mjs';
 import {createDebugger} from '../lib/debugger.mjs';
 import {strict as assert} from 'node:assert';
-for (const name of ['unoarm.wasm', 'selective/unoarm.wasm']) {
+for (const name of ['unarm.wasm', 'selective/unarm.wasm']) {
   const engine = await createEngine(readFileSync('zig-out/' + name));
   const guest = createDebugger(engine, readFileSync('zig-out/countdown.elf'));
   assert.equal(guest.resume().exitCode, 0);

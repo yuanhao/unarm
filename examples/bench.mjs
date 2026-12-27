@@ -9,7 +9,7 @@ const read = path => readFile(new URL('../zig-out/' + path, import.meta.url));
 const chain = process.env.CHAIN === '1';
 const rounds = Number(process.env.ROUNDS ?? 4);
 if (!Number.isSafeInteger(rounds) || rounds < 2) throw new RangeError('ROUNDS must be at least two');
-const engines = [['unoarm', await createEngine(await read('unoarm.wasm'))]];
+const engines = [['unarm', await createEngine(await read('unarm.wasm'))]];
 if (process.argv[2]) engines.push(['baseline', await createEngine(await readFile(process.argv[2]))]);
 const check = {mem:'4dfffff921d3', fib:'cb228', fp:'c04a8f', sha:'e407a0e350162d1a', interp:'825bde13e5b06581'};
 const elf = await read('guest/a64/kbench.elf');

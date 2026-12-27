@@ -50,6 +50,15 @@ test('immutable Linux launch and portable proof with bounded, transactional rest
   assert.equal(d.resume().exitCode, 0);
   assert.equal(text(d.output().stdout), 'private label\nprivate bytes!\n');
   const save = await d.save();
+  assert.equal(save.format, 'unarm/replay/1');
+  const previous = {...save, format: 'unoarm/replay/1'};
+  await assert.rejects(other.restore({...previous, format: 'unarm/replay/2'}), /Invalid/);
+  await assert.rejects(mismatch.restore(previous), /inputs/);
+  await assert.rejects(other.restore({...previous, state: '0'.repeat(64)}), /diverged/);
+  await assert.rejects(other.restore(previous, 1), /budget/);
+  assert.equal((await other.restore(previous)).exitCode, 0);
+  assert.deepEqual(await other.save(), save);
+  other.restart();
   assert.doesNotMatch(JSON.stringify(save), /private|banner|filter/);
   const zero = other.state();
   await assert.rejects(other.restore(save, 1), /budget/);

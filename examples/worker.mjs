@@ -71,7 +71,7 @@ self.onmessage = async ({data: {action, value}}) => {
       const {example, elf, mode} = value;
       if (!elf && !examples.includes(example)) throw new Error('Unknown example');
       const program = elf || await bytes(example + '.elf');
-      engine ??= await createEngine(await bytes('unoarm.wasm'));
+      engine ??= await createEngine(await bytes('unarm.wasm'));
       const opts = {mode, maxOutput: 65536};
       if (!elf && example === 'linux-filter') Object.assign(opts, {
         argv: ['filter','/header'], env: {LABEL: 'Inventory'}, files: {'/header':'Item   Qty\n'}, stdin: 'Bolt    12\nNut     24\n',

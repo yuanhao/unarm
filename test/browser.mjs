@@ -20,7 +20,7 @@ try {
   const wait = (id, value) => page.waitForFunction(([id, value]) =>
     document.getElementById(id).textContent.includes(value), [id, value]);
   const click = async id => { await page.click(id); await ready(); };
-  await page.goto(new URL('../dist/unoarm.html', import.meta.url).href);
+  await page.goto(new URL('../dist/unarm.html', import.meta.url).href);
   await ready();
   assert.equal(await page.locator('#code button').count(), 17);
   await click('#code button:nth-child(5)');

@@ -11,7 +11,7 @@ import {loop} from './replay-fixtures.mjs';
 const smoke = process.argv.includes('--smoke');
 const paths = process.argv.slice(2).filter(s => s !== '--smoke');
 assert(paths.length <= 1, 'Usage: node test/compiler-boundaries.mjs [--smoke] [path/to/sdk.wasm]');
-const sdk = paths[0] ?? new URL('../zig-out/unoarm.wasm', import.meta.url);
+const sdk = paths[0] ?? new URL('../zig-out/unarm.wasm', import.meta.url);
 const module = await WebAssembly.compile(await readFile(sdk));
 const jit = makeJit(true, true);
 const env = {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
-//! Connect UnoARM's compiler to the ABI 9 JIT. Each call sees only the
+//! Connect UnARM's compiler to the ABI 9 JIT. Each call sees only the
 //! prefix of one block or region member approved by upstream.
 const options = @import("kwemu_options");
 const jit = @import("../jit/emit.zig");

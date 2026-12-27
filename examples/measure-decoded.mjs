@@ -14,7 +14,7 @@ assert(Number.isSafeInteger(rounds) && rounds >= 2 && rounds % 2 === 0, 'Use an 
 if (!process.argv[2]) throw Error('Provide the path to the control Wasm module');
 const engines = [
   ['control', await createEngine(await readFile(process.argv[2]))],
-  ['candidate', await createEngine(await read('unoarm.wasm'))],
+  ['candidate', await createEngine(await read('unarm.wasm'))],
 ];
 const elf = await read('guest/a64/kbench.elf');
 const median = xs => {

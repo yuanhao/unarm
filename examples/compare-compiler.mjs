@@ -9,7 +9,7 @@ if (!process.argv[2] || process.argv.length > 5 || !['integer', 'predicates'].in
   throw Error('Usage: node examples/compare-compiler.mjs control.wasm [integer|predicates] [candidate.wasm]');
 const built = file => readFile(new URL('../zig-out/' + file, import.meta.url));
 const elf = await built(fixture + '.elf');
-const candidate = process.argv[4] ? await readFile(process.argv[4]) : await built('unoarm.wasm');
+const candidate = process.argv[4] ? await readFile(process.argv[4]) : await built('unarm.wasm');
 const results = {};
 let expected;
 for (const [name, wasm] of [['baseline', await readFile(process.argv[2])], ['optimized', candidate]]) {

@@ -97,7 +97,7 @@ fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, words: []const [:0]co
     var i: usize = 0;
     while (i < ops.len) {
         var b: ir.Block = .{};
-        if (options.proven_ir or options.selective_ir or !options.unoarm_ir) {
+        if (options.proven_ir or options.selective_ir or !options.unarm_ir) {
             const n = if (options.optimize_a64) integer.window(ops[i..]) else 0;
             const route: ?[]const u8 = blk: {
                 if (options.proven_ir) {

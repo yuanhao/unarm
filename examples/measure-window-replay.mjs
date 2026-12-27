@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from '../test/window-replay.mjs';
 import {alias, dispatchRing, fault, fixedRing, mixedRing, spanLoop, syscall} from '../test/replay-fixtures.mjs';
 
-const local = new URL('../zig-out/unoarm.wasm', import.meta.url);
+const local = new URL('../zig-out/unarm.wasm', import.meta.url);
 const load = async path => WebAssembly.compile(await readFile(path));
 const dispatch = process.argv[2] === '--dispatch';
 const args = process.argv.slice(dispatch ? 3 : 2);

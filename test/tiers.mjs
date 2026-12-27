@@ -9,7 +9,7 @@ import {createEngine} from '../lib/index.mjs';
 const read = file => readFile(new URL('../zig-out/' + file, import.meta.url));
 const engines = new Map();
 for (const name of ['default', 'baseline', 'adaptive']) {
-  engines.set(name, await createEngine(await read((name === 'default' ? '' : name + '/') + 'unoarm.wasm')));
+  engines.set(name, await createEngine(await read((name === 'default' ? '' : name + '/') + 'unarm.wasm')));
 }
 for (const fixture of ['sum', 'integer', 'predicates']) {
   const elf = await read(fixture + '.elf');

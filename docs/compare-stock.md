@@ -1,10 +1,10 @@
-# Compare the stock ABI 7 CPU with UnoARM
+# Compare the stock ABI 7 CPU with UnARM
 
 [compare-stock.mjs](../scripts/compare-stock.mjs) measures decoded interpretation and JIT execution on the same AArch64 executable. Use this test to spot changes in translation cost, execution speed and memory. Run the [Linux application comparison](linux-regression.md) separately before drawing conclusions about application performance. This test has no browser, Linux kernel, display or network.
 
 ## Prepare matching builds
 
-Use Zig 0.16.0 and native Node 24. The control is the source tree from [unkernel 580e63d](https://github.com/pithings/unkernel/commit/580e63d925668f3bd7c76a6a65b7dadba471d7f6) with its ABI 7 header. Both builds need the single-threaded Wasm64 JIT harness. The example uses a fresh temporary copy for the candidate so the stock harness can replace the SDK front end without modifying your checkout. Run this from the UnoARM root with `STOCK` pointing to the trusted, unmodified upstream tree.
+Use Zig 0.16.0 and native Node 24. The control is the source tree from [unkernel 580e63d](https://github.com/pithings/unkernel/commit/580e63d925668f3bd7c76a6a65b7dadba471d7f6) with its ABI 7 header. Both builds need the single-threaded Wasm64 JIT harness. The example uses a fresh temporary copy for the candidate so the stock harness can replace the SDK front end without modifying your checkout. Run this from the UnARM root with `STOCK` pointing to the trusted, unmodified upstream tree.
 
 ```sh
 set -eu
@@ -20,7 +20,7 @@ cp "$STOCK/src/emu/harness.zig" "$STOCK/src/emu/harness_wasm.zig" "$WORK/candida
 node scripts/compare-stock.mjs "$WORK/A" "$WORK/B" > "$WORK/stock-comparison.json"
 ```
 
-The candidate uses the UnoARM engine profile. To isolate one compiler change, use two UnoARM builds with identical settings except for that change. To estimate noise, pass the same prefix twice. The runner always takes `guest/a64/kbench.elf` from the first prefix and loads each prefix's `bin/kwemu-harness-jit.wasm`. Each sample records whether the harness exposes additional SDK functions. For the matched build above, `sdk` should be false on both arms.
+The candidate uses the UnARM engine profile. To isolate one compiler change, use two UnARM builds with identical settings except for that change. To estimate noise, pass the same prefix twice. The runner always takes `guest/a64/kbench.elf` from the first prefix and loads each prefix's `bin/kwemu-harness-jit.wasm`. Each sample records whether the harness exposes additional SDK functions. For the matched build above, `sdk` should be false on both arms.
 
 ## Workloads and schedule
 
@@ -53,7 +53,7 @@ Build both arms from the same commit with the same frontend. On Node.js 24, use 
 
 ```sh
 WORK=$(mktemp -d)
-sh scripts/engine.sh -Dkwemu-jit=true -Dunoarm-full-pairs=true --prefix "$WORK/full"
+sh scripts/engine.sh -Dkwemu-jit=true -Dunarm-full-pairs=true --prefix "$WORK/full"
 sh scripts/engine.sh -Dkwemu-jit=true --prefix "$WORK/default"
 for arm in full default
 do

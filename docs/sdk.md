@@ -8,11 +8,11 @@
 
 ```js
 import {readFile} from 'node:fs/promises';
-import {createEngine} from 'unoarm';
+import {createEngine} from 'unarm';
 
 const read = id => readFile(new URL(import.meta.resolve(id)));
-const engine = await createEngine(await read('unoarm/engine.wasm'));
-const guest = engine.load(await read('unoarm/examples/sum.elf'), {argv: ['sum']});
+const engine = await createEngine(await read('unarm/engine.wasm'));
+const guest = engine.load(await read('unarm/examples/sum.elf'), {argv: ['sum']});
 const paused = guest.step(2);
 console.log(paused.x[20]); // 1000000n
 const finished = guest.step(4_000_000);
@@ -20,7 +20,7 @@ console.log(finished.exitCode); // 0
 console.log(new TextDecoder().decode(guest.output().stdout));
 ```
 
-Use `unoarm/selective.wasm` to try the broader selective policy with the same API. For breakpoints and reverse execution, import `createDebugger` from `unoarm/debugger`. The [debugger guide](debugger.md) includes a complete example.
+Use `unarm/selective.wasm` to try the broader selective policy with the same API. For breakpoints and reverse execution, import `createDebugger` from `unarm/debugger`. The [debugger guide](debugger.md) includes a complete example.
 
 To reuse generated Wasm modules across guests, pass an explicit [code cache](code-cache.md) to `createEngine`. You can save the bytecode yourself and precompile it in another session. By default guests use separate JITs and write nothing to storage.
 
@@ -39,7 +39,7 @@ async function read(path) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-const engine = await createEngine(await read('./zig-out/unoarm.wasm'));
+const engine = await createEngine(await read('./zig-out/unarm.wasm'));
 const result = engine.run(await read('./zig-out/sum.elf'));
 postMessage({exitCode: result.exitCode, text: new TextDecoder().decode(result.stdout)});
 ```

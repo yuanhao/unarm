@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
-import {createEngine, createCodeCache, type CodeCache, type Engine, type Options, type State} from 'unoarm';
-import {createDebugger, type Replay} from 'unoarm/debugger';
+import {createEngine, createCodeCache, type CodeCache, type Engine, type Options, type State} from 'unarm';
+import {createDebugger, type Replay} from 'unarm/debugger';
 
-const bytes = (asset: string) => readFile(new URL(import.meta.resolve('unoarm/' + asset)));
+const bytes = (asset: string) => readFile(new URL(import.meta.resolve('unarm/' + asset)));
 const countdown = await bytes('examples/countdown.elf');
 const options: Options = {mode:'jit', argv:['countdown']};
 for (const name of ['engine.wasm', 'selective.wasm']) {
@@ -19,9 +19,12 @@ for (const name of ['engine.wasm', 'selective.wasm']) {
   assert.equal(guest.resume().instructions, 4n);
   assert.equal(guest.step().instructions, 5n);
   const record: Replay = await guest.save();
+  assert.equal(record.format, 'unarm/replay/1');
   const before: State = guest.back();
   assert.equal(guest.readMemory(before.sp, 1)[0], 0);
   assert.equal((await guest.restore(record)).instructions, 5n);
+  guest.restart();
+  assert.equal((await guest.restore({...record, format: 'unoarm/replay/1'})).instructions, 5n);
   guest.setBreakpoint(point, false);
   assert.equal(guest.resume().exitCode, 0);
   assert.equal(new TextDecoder().decode(guest.output().stdout), '54321\n');
@@ -35,5 +38,5 @@ for (const name of ['engine.wasm', 'selective.wasm']) {
   assert.deepEqual(engine.run(await bytes('examples/sum.elf')), sum);
   assert.ok(cache.stats().hits >= sum.jit.compiled);
 }
-assert.equal(execFileSync('./node_modules/.bin/unoarm', {encoding:'utf8'}), '500000500000\n');
+assert.equal(execFileSync('./node_modules/.bin/unarm', {encoding:'utf8'}), '500000500000\n');
 console.log('Installed SDK, debugger, both engines and CLI passed.');

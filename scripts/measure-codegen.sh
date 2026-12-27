@@ -13,12 +13,12 @@ if [ "$#" -eq 0 ]; then
   set -- zig-out/integer.elf
 fi
 if [ "$mode" = all ]; then
-  sh scripts/engine.sh a64-precompile -Dunoarm-optimize=false --prefix zig-out/codegen/baseline
-  sh scripts/engine.sh a64-precompile -Dunoarm-compact=true --prefix zig-out/codegen/compact
+  sh scripts/engine.sh a64-precompile -Dunarm-optimize=false --prefix zig-out/codegen/baseline
+  sh scripts/engine.sh a64-precompile -Dunarm-compact=true --prefix zig-out/codegen/compact
 fi
-sh scripts/engine.sh a64-precompile -Dunoarm-ir=false --prefix zig-out/codegen/opt
+sh scripts/engine.sh a64-precompile -Dunarm-ir=false --prefix zig-out/codegen/opt
 sh scripts/engine.sh a64-precompile --prefix zig-out/codegen/proven
-sh scripts/engine.sh a64-precompile -Dunoarm-ir=true --prefix zig-out/codegen/ir
-sh scripts/engine.sh a64-precompile -Dunoarm-selective=true --prefix zig-out/codegen/selective
+sh scripts/engine.sh a64-precompile -Dunarm-ir=true --prefix zig-out/codegen/ir
+sh scripts/engine.sh a64-precompile -Dunarm-selective=true --prefix zig-out/codegen/selective
 if [ "$mode" = policy ]; then set -- --policy "$@"; fi
 exec node examples/measure-codegen.mjs "$@"

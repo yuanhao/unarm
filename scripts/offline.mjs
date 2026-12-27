@@ -12,7 +12,7 @@ const inline = (code, anchor, replacement) => {
   assert(code.includes(anchor), 'Cannot find ' + anchor);
   return code.replace(anchor, () => replacement);
 };
-const assets = Object.fromEntries(['unoarm.wasm', 'sum.elf', 'integer.elf', 'predicates.elf',
+const assets = Object.fromEntries(['unarm.wasm', 'sum.elf', 'integer.elf', 'predicates.elf',
   'countdown.elf', 'linux-filter.elf'].map(name => [name, read('zig-out/' + name).toString('base64')]));
 const workerFiles = ['lib/jit.mjs','lib/code-cache.mjs','lib/index.mjs','lib/debugger.mjs','examples/disasm.mjs','examples/worker.mjs'];
 const parts = workerFiles.map(path => source(path).replace(/^import \{.*?\} from '.*?';$/gm, '').replace(/^export /gm, ''));
@@ -26,5 +26,5 @@ assert(!/<\/script/i.test(ui));
 let html = inline(source('index.html'), 'src="examples/ui.mjs">', '>' + ui);
 html = inline(html, '<link rel="stylesheet" href="examples/style.css">', '<style>\n' + source('examples/style.css') + '</style>');
 mkdirSync(new URL('dist/', root), {recursive:true});
-writeFileSync(new URL('dist/unoarm.html', root), html);
-console.log('Open dist/unoarm.html in a browser with WebAssembly memory64 and table64.');
+writeFileSync(new URL('dist/unarm.html', root), html);
+console.log('Open dist/unarm.html in a browser with WebAssembly memory64 and table64.');

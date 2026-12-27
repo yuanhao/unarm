@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {createReplay, prepareWindow} from '../test/window-replay.mjs';
 import {compareScan} from '../test/replay-fixtures.mjs';
 
-const local = new URL('../zig-out/unoarm.wasm', import.meta.url);
+const local = new URL('../zig-out/unarm.wasm', import.meta.url);
 const args = process.argv.slice(2);
 assert(args.length <= 2, 'Expected optional control and candidate SDK paths');
 const modules = await Promise.all([args[0] ?? local, args[1] ?? local].map(async path =>

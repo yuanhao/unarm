@@ -1,14 +1,14 @@
-# UnoARM compiler for unkernel ABI 9
+# UnARM compiler for unkernel ABI 9
 
 This source adapter targets [pithings/unkernel at
 2d127d104f67c6ae2314f5c6373b79afcd90d12d](https://github.com/pithings/unkernel/tree/2d127d104f67c6ae2314f5c6373b79afcd90d12d).
 Use it to build the two CPU archives for that kernel. The standalone
-UnoARM SDK uses ABI 7 and its archives are incompatible with ABI 9.
+UnARM SDK uses ABI 7 and its archives are incompatible with ABI 9.
 
 ## Build and check
 
 Use trusted local source trees, Zig 0.16.0, Node 24 and `patch`. Run
-these commands from UnoARM with a fresh output directory for each build.
+these commands from UnARM with a fresh output directory for each build.
 
 ```sh
 sh scripts/build-abi9.sh ../unkernel zig-out/abi9
@@ -17,7 +17,7 @@ sh scripts/build-abi9.sh --test --adaptive --multicore ../unkernel zig-out/abi9-
 ```
 
 The script copies unkernel's CPU sources into a temporary directory,
-applies `compiler.patch`, copies the UnoARM compiler sources, and applies
+applies `compiler.patch`, copies the UnARM compiler sources, and applies
 `templates.patch` to the shared template implementation. It leaves the
 input trees untouched. The result includes `up/lib/libkwemu.a`,
 `smp/lib/libkwemu.a` with Wasm atomics, the original `include/kw_emu.h`,

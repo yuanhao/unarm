@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
-// node test/multicore.mjs [--control] [path/to/unoarm.wasm]
+// node test/multicore.mjs [--control] [path/to/unarm.wasm]
 // The SDK owns its memory. Alternate two ABI CPUs in that memory, then
 // repeat in an independently instantiated worker VM. This tests template
 // ownership and patching, not simultaneous publication by racing threads.
@@ -213,8 +213,8 @@ async function exercise({path, control, cold = false}) {
 if (isMainThread) {
   const control = process.argv.includes('--control');
   const args = process.argv.slice(2).filter(s => s !== '--control');
-  assert(args.length <= 1, 'Usage: node test/multicore.mjs [--control] [path/to/unoarm.wasm]');
-  const sdk = control ? '../zig-out/unoarm.wasm' : '../zig-out/multicore/unoarm.wasm';
+  assert(args.length <= 1, 'Usage: node test/multicore.mjs [--control] [path/to/unarm.wasm]');
+  const sdk = control ? '../zig-out/unarm.wasm' : '../zig-out/multicore/unarm.wasm';
   const path = args[0] ?? fileURLToPath(new URL(sdk, import.meta.url));
   const result = await exercise({path, control});
   const worker = new Worker(new URL(import.meta.url), {workerData: {path, control}});

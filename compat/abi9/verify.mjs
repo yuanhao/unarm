@@ -231,7 +231,7 @@ function exercise(module, variant, size, eager = true) {
   assert.equal(mem.readBigUInt64LE(regs + 256), 4112n);
   assert.equal(mem.readBigUInt64LE(regs + 96), 839n);
   assert.equal(jit.stats.failures, 0);
-  console.log('UnoARM ABI 9', variant, size + ' MiB CPU checks passed', jit.stats);
+  console.log('UnARM ABI 9', variant, size + ' MiB CPU checks passed', jit.stats);
 }
 
 for (const variant of variants) {
@@ -240,5 +240,5 @@ for (const variant of variants) {
   exercise(module, variant, 9, false);
   verifyRegions(module, variant === 'smp', policy);
 }
-console.log('UnoARM ABI 9 v1/v2 regions, indexed checks, code invalidation and loop policy passed', policy);
+console.log('UnARM ABI 9 v1/v2 regions, indexed checks, code invalidation and loop policy passed', policy);
 if (flag) await writeFile(manifest, JSON.stringify(sums, null, 2) + '\n', {flag: 'wx'});

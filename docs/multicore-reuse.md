@@ -29,14 +29,14 @@ claim is held during emission and none survives into the host call.
 From the repository root with Zig 0.16.0 and Node 24, run
 
 ```sh
-sh scripts/engine.sh test-compiler -Dunoarm-multicore=true -Dkwemu-learn-exit=true
-sh scripts/engine.sh sdk -Dunoarm-multicore=true --prefix zig-out/multicore-default
-node test/multicore.mjs zig-out/multicore-default/unoarm.wasm
+sh scripts/engine.sh test-compiler -Dunarm-multicore=true -Dkwemu-learn-exit=true
+sh scripts/engine.sh sdk -Dunarm-multicore=true --prefix zig-out/multicore-default
+node test/multicore.mjs zig-out/multicore-default/unarm.wasm
 ```
 
 The same tests work with the selective compiler preview via
 `npm run test:multicore`. For a baseline SDK built without sharing, use
-`node test/multicore.mjs --control path/to/unoarm.wasm`.
+`node test/multicore.mjs --control path/to/unarm.wasm`.
 
 The Zig tests exercise changed instruction bytes at the same PC, failed
 emission, locked cells and bounded deferral. The SDK test first publishes

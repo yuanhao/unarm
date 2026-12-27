@@ -1,4 +1,4 @@
-# Prepare and verify a local UnoARM candidate
+# Prepare and verify a local UnARM candidate
 
 The candidate is private. The scripts build local files and never push, tag, upload, publish to a registry or change repository settings. The package has `private: true`. Leave previous releases intact and use a new version for a different build.
 
@@ -7,7 +7,7 @@ The candidate is private. The scripts build local files and never push, tag, upl
 | Surface | Scope |
 | --- | --- |
 | Standalone SDK and CLI | Node.js 24, ES modules, TypeScript declarations, static little-endian AArch64 Linux ELF files. The CLI is part of the SDK tarball. |
-| Offline debugger | Desktop Chrome or Chromium with WebAssembly memory64 and table64. Open `unoarm.html` directly. Other browsers and mobile devices are unverified. |
+| Offline debugger | Desktop Chrome or Chromium with WebAssembly memory64 and table64. Open `unarm.html` directly. Other browsers and mobile devices are unverified. |
 | Guest inputs | Arguments, environment, fixed stdin and read-only virtual files. See [supported Linux operations and limits](linux.md#compatibility-limits). |
 | Full Linux | Requires [unkernel](https://github.com/pithings/unkernel) and a compatible kernel and distro image. The standalone SDK and its tests are independent of these inputs. The [ABI 9 adapter](../compat/abi9/README.md) has separate checks. |
 
@@ -27,7 +27,7 @@ export WASM_OPT="$PWD/node_modules/wasm-opt.cjs"
 
 Binaryen 132 ships a CommonJS CLI. The `.cjs` copy tells Node how to load it. A native `wasm-opt` also works. Set `WASM_OPT` to the executable. With an existing desktop Chrome, set `CHROME_CHANNEL=chrome` instead of installing Chromium.
 
-For an offline run, point `UNOARM_TS_MODULES` to a directory containing `typescript` and `@types/node`, and `UNOARM_PLAYWRIGHT` to the Playwright package directory. If needed, set `QEMU_AARCH64` to an absolute executable path. `UNOARM_CPU_PREFIX` selects a dedicated Zig test output directory for a QEMU wrapper that requires a fixed guest path. The default keeps test builds inside the temporary workspace.
+For an offline run, point `UNARM_TS_MODULES` to a directory containing `typescript` and `@types/node`, and `UNARM_PLAYWRIGHT` to the Playwright package directory. If needed, set `QEMU_AARCH64` to an absolute executable path. `UNARM_CPU_PREFIX` selects a dedicated Zig test output directory for a QEMU wrapper that requires a fixed guest path. The default keeps test builds inside the temporary workspace.
 
 ## Check a commit
 
@@ -41,18 +41,18 @@ npm run release:check
 To keep a candidate, run the following **instead**. Choose a new directory outside the checkout with an existing parent directory. Use the same checkout and toolchain for both commands.
 
 ```sh
-npm run release:local -- ../unoarm-candidate
-npm run release:verify -- ../unoarm-candidate
-(cd ../unoarm-candidate && shasum -a 256 -c SHA256SUMS)
+npm run release:local -- ../unarm-candidate
+npm run release:verify -- ../unarm-candidate
+(cd ../unarm-candidate && shasum -a 256 -c SHA256SUMS)
 ```
 
 The first command performs the full check and writes five files only after all checks pass.
 
 | File | Contents |
 | --- | --- |
-| `unoarm-<version>-source.tar.gz` | Committed sources, tests, build scripts, documentation, notices and workflow. |
-| `unoarm-<version>.tgz` | Installable SDK, CLI, default and selective Wasm engines, six example executables, source and notices. |
-| `unoarm.html` | Single-file offline debugger with the default engine and bundled examples. |
+| `unarm-<version>-source.tar.gz` | Committed sources, tests, build scripts, documentation, notices and workflow. |
+| `unarm-<version>.tgz` | Installable SDK, CLI, default and selective Wasm engines, six example executables, source and notices. |
+| `unarm.html` | Single-file offline debugger with the default engine and bundled examples. |
 | `BUILD.json` | Version, commit ID and Node, npm and Zig versions. |
 | `SHA256SUMS` | Digests of the other four files. |
 

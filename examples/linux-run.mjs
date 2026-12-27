@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {createEngine} from '../lib/index.mjs';
 
 const read = file => readFile(new URL('../zig-out/' + file, import.meta.url));
-const engine = await createEngine(await read('unoarm.wasm'));
+const engine = await createEngine(await read('unarm.wasm'));
 const filter = await read('linux-filter.elf');
 const {exitCode, stdout, stderr} = engine.run(filter, {
   argv: ['filter', '/data/header.txt'],

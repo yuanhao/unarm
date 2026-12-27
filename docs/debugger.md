@@ -1,6 +1,6 @@
 # Debug an ARM64 program
 
-[Build the debugger locally](../README.md#build-from-source), run `npm start` and open [the local page](http://127.0.0.1:8024/) in desktop Chrome. For an offline session, open `dist/unoarm.html` directly. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
+[Build the debugger locally](../README.md#build-from-source), run `npm start` and open [the local page](http://127.0.0.1:8024/) in desktop Chrome. For an offline session, open `dist/unarm.html` directly. Both versions use a browser worker. The standalone file needs no server, account, extension or Linux image.
 
 ## Watch a loop write to memory
 
@@ -26,12 +26,12 @@ Install the [SDK](../README.md#install-the-sdk). A Node 24 example follows.
 
 ```js
 import {readFile} from 'node:fs/promises';
-import {createEngine} from 'unoarm';
-import {createDebugger} from 'unoarm/debugger';
+import {createEngine} from 'unarm';
+import {createDebugger} from 'unarm/debugger';
 
 const read = id => readFile(new URL(import.meta.resolve(id)));
-const engine = await createEngine(await read('unoarm/engine.wasm'));
-const d = createDebugger(engine, await read('unoarm/examples/countdown.elf'));
+const engine = await createEngine(await read('unarm/engine.wasm'));
+const d = createDebugger(engine, await read('unarm/examples/countdown.elf'));
 const store = d.state().pc + 16n;
 d.setBreakpoint(store);
 d.resume();
