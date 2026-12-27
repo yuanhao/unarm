@@ -43,6 +43,8 @@ const npm = (...args) => run(tree, 'npm', ...args);
 function regressions() {
   npm('run','test:default');
   npm('run','test:selective');
+  npm('run','test:tiers');
+  npm('run','test:compiler','--','-Dunoarm-region-reuse=false','-Dunoarm-full-pairs=true');
   npm('run','test:compiler','--','-Dunoarm-compact=true');
   // Exercise the same collision with sharing off and with both policies.
   // These optional engines stay out of the shipped package.
@@ -89,7 +91,8 @@ try {
   npm('pack','--loglevel','error','--pack-destination',work);
   const files = text('tar','-tzf',join(work,sdk)).split('\n');
   for (const name of ['LICENSE','LICENSE-MIT','NOTICE.md','docs/licenses/zig.txt','docs/licenses/musl.txt',
-    'src/a64/compiler/proven.zig','src/a64/compiler/region_inputs.zig','lib/code-cache.mjs','build.zig','examples/run.mjs','lib/index.d.mts','lib/debugger.d.mts'])
+    'src/a64/compiler/proven.zig','src/a64/compiler/region_inputs.zig',
+    'src/a64/compiler/baseline.zig','src/a64/compiler/adaptive.zig','examples/cache-storage.mjs','lib/code-cache.mjs','build.zig','examples/run.mjs','lib/index.d.mts','lib/debugger.d.mts'])
     assert.ok(files.includes('package/' + name), 'Missing package entry ' + name);
   const binaries = ['unoarm.wasm','selective/unoarm.wasm','countdown.elf','integer.elf',
     'predicates.elf','sum.elf','linux-filter.elf','linux-probe.elf'];

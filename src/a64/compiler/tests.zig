@@ -594,3 +594,54 @@ test "a64 jit optimizing compiler: direct loops agree with reference at every bu
         try t.expectEqual(0, ms[0].cpu.priv.jit.fails);
     } else try t.expectEqual(before, baseline.test_emissions);
 }
+
+test "a64 jit optimizing compiler: warmup admission backs off under cache and exit pressure" {
+    const feedback = @import("adaptive.zig");
+    const normal = 131072;
+    try t.expectEqual(8192, feedback.admission(normal, 6, 0, 0, 0, 0));
+    try t.expectEqual(16384, feedback.admission(2 * normal, 6, 0, 0, 0, 0));
+    try t.expectEqual(16384, feedback.admission(normal, 7, 0, 0, 0, 0));
+    try t.expectEqual(32768, feedback.admission(normal, 13, 0, 0, 0, 0));
+    try t.expectEqual(normal, feedback.admission(normal, 6, 32, 9, 0, 0));
+    try t.expectEqual(normal, feedback.admission(normal, 6, 31, 4, 64, 33));
+    try t.expectEqual(8192, feedback.admission(normal, 6, 32, 8, 64, 32));
+}
+
+test "a64 jit optimizing compiler: new loops see host feedback without disturbing decoded tags" {
+    const jc = @import("../../emu/jitcore.zig");
+    if (!jc.enabled) return error.SkipZigTest;
+    const mach = @import("../machine.zig");
+    const tier = @import("../tier.zig");
+    const feedback = @import("adaptive.zig");
+    const plan_tags = @import("../plan.zig");
+    var m = try mach.Machine.init(t.allocator);
+    defer m.deinit();
+    const st = &m.cpu.priv.jit;
+    const base = 0x10000;
+    m.code(base, &.{ 0x9100_0400, 0x9100_0400, 0xd100_0421, 0xb5ff_ffa1, mach.svc0 });
+    st.caps &= ~jc.cap_eager;
+    st.threshold = 131072;
+    const b = try m.cpu.lookupIn(tier.Blocks, base);
+    const items = m.cpu.opArena(O.Op)[m.cpu.opIndex(b.op)..][0..b.n];
+    try t.expectEqual(4, items.len);
+    const first = items[0].h;
+    try t.expectEqual(st.threshold, b.jx.st);
+    b.jx.st -= 8191;
+    feedback.observe(st, b, items, plan_tags.canonical);
+    try t.expectEqual(st.threshold - 8191, b.jx.st);
+    b.jx.st -= 1;
+    feedback.observe(st, b, items, plan_tags.canonical);
+    try t.expectEqual(1, b.jx.st);
+    try t.expectEqual(8192, feedback.budget(st, b, items, plan_tags.canonical));
+    try t.expectEqual(first, items[0].h);
+    var copy = items[0..4].*;
+    copy[3].imm += 4;
+    try t.expectEqual(st.threshold, feedback.budget(st, b, &copy, plan_tags.canonical));
+    copy[3].imm -= 4;
+    copy[1].h = .ldr64_i;
+    try t.expectEqual(st.threshold, feedback.budget(st, b, &copy, plan_tags.canonical));
+    st.caps |= jc.cap_eager;
+    try t.expectEqual(st.threshold, feedback.budget(st, b, items, plan_tags.canonical));
+    st.threshold = jc.never;
+    try t.expectEqual(jc.never, feedback.budget(st, b, items, plan_tags.canonical));
+}

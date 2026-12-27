@@ -251,6 +251,10 @@ const original = blk: {
     base[eq_r] = @intFromEnum(H.adds_rr);
     break :blk base;
 };
+pub fn canonical(h: H) H {
+    return @enumFromInt(original[@intFromEnum(h)]);
+}
+
 /// Expansion is idempotent. Only handler bytes are restored. The raw
 /// instruction guard, operands and instruction indices stay unchanged.
 pub noinline fn expand(items: []ops.Op) void {

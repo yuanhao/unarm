@@ -56,6 +56,9 @@
     "test:multicore": "npm run build:multicore && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dunoarm-multicore=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=multicore npm test && node test/multicore.mjs && node test/compiler-fuzz.mjs zig-out/multicore/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/multicore/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/multicore/unoarm.wasm",
     "demo": "node examples/run.mjs",
     "test": "node --test test/*.test.mjs",
+    "bench:cache": "node examples/measure-code-cache.mjs",
+    "build:tiers": "npm run build && sh scripts/engine.sh sdk -Dunoarm-baseline=true --prefix zig-out/baseline && sh scripts/engine.sh sdk -Dunoarm-adaptive=true --prefix zig-out/adaptive",
+    "test:tiers": "npm run build:tiers && sh scripts/engine.sh test-compiler -Dunoarm-adaptive=true -Dkwemu-learn-exit=true && node test/tiers.mjs",
     "bench:comparisons": "node examples/measure-comparisons.mjs",
     "bench:transfers": "node examples/measure-transfers.mjs",
     "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
@@ -80,7 +83,7 @@
     "release:local": "node scripts/release.mjs local",
     "release:verify": "node scripts/release.mjs verify",
     "prepack": "node scripts/check-package.mjs",
-    "test:browser": "node test/browser.mjs"
+    "test:browser": "node test/browser.mjs && node test/code-cache-browser.mjs"
   },
   "repository": {
     "type": "git",

@@ -519,6 +519,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 }
             } else if (blk.jx.st != jc.never) {
                 if (!c.smp) cap = @min(left, blk.jx.st);
+                if (@import("kwemu_options").adaptive) cap = @min(cap, @import("compiler/adaptive.zig").interval);
                 if (kwemu.stats_on) axReason(cpu, Ax.countdown);
             }
         }
@@ -527,7 +528,11 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         const r = opexec.runOps(o, x, cpu, blk, cap);
         const passes = r.extra;
         left -= passes;
-        if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
+        if (jc.enabled and passes != 0) {
+            jc.loopDone(blk, passes);
+            if (@import("kwemu_options").adaptive and r.next == .done and (if (c.smp) r.target else regs.pc) == blk.pc)
+                @import("compiler/adaptive.zig").observe(&cpu.priv.jit, blk, first[0..blk.n], @import("plan.zig").canonical);
+        }
         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
         if (r.next == .done or r.next == .side) {
             if (c.smp) {
