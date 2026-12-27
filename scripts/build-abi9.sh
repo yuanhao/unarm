@@ -29,7 +29,7 @@ trap 'rm -rf "$work"' EXIT
     cp -R "$src/build.zig" "$src/build.zig.zon" "$src/src" "$src/include" "$src/test" .
     patch -f -F 0 -p1 < "$root/compat/abi9/compiler.patch"
     mkdir src/a64/compiler
-    for part in ir lift optimize known_bits policy pipeline wasm; do
+    for part in ir lift optimize known_bits proven wasm; do
         cp "$root/src/a64/compiler/$part.zig" src/a64/compiler/
     done
     cp "$root/compat/abi9/abi9.zig" src/a64/compiler/
@@ -44,9 +44,10 @@ trap 'rm -rf "$work"' EXIT
         zig build abi9-cpu -Dkwemu-jit=true -Dkwemu-atomics="$atomics" --prefix "$variant" -j"${JOBS:-2}"
         mkdir -p "pair/$variant/lib"
         zig ar rcsD "pair/$variant/lib/libkwemu.a" "$variant/lib/kwemu.o"
+        zig build abi9-harness -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dabi9-prebuilt=true --prefix "pair/$variant" -j"${JOBS:-2}"
     done
-    zig build abi9-harness -Dkwemu-jit=true -Dabi9-prebuilt=true --prefix pair/up -j"${JOBS:-2}"
-    node "$root/compat/abi9/verify.mjs" pair
+    cmp include/kw_emu.h "$src/include/kw_emu.h"
+    node "$root/compat/abi9/verify.mjs" pair --record
     if "$test_all"; then
         zig build test -j"${JOBS:-2}"
     fi

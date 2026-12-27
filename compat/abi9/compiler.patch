@@ -4,35 +4,45 @@
 # The ABI 9 integration applies only to a temporary unkernel source copy.
 --- a/build.zig
 +++ b/build.zig
-@@ -78,3 +78,4 @@
+@@ -77,6 +77,7 @@
+     const lib_wasm = b.addLibrary(.{ .name = "kwemu", .linkage = .static, .root_module = lib_wasm_mod });
      b.installArtifact(lib_wasm); // zig-out/lib/libkwemu.a
      const obj_wasm = b.addObject(.{ .name = "kwemu", .root_module = lib_wasm_mod });
 +    b.step("abi9-cpu", "Build the kernel object").dependOn(&b.addInstallLibFile(obj_wasm.getEmittedBin(), "kwemu.o").step);
      b.getInstallStep().dependOn(&b.addInstallLibFile(obj_wasm.getEmittedBin(), "kwemu.o").step);
-@@ -130,6 +131,10 @@
+     b.getInstallStep().dependOn(&b.addInstallHeaderFile(b.path("include/kw_emu.h"), "kw_emu.h").step);
+     const lib_native = b.addLibrary(.{ .name = "kwemu", .linkage = .static, .root_module = kwemuModule(b, native, optimize, kw_h_native, kw_opts_mod) });
+@@ -129,7 +130,14 @@
+     harness_jit.entry = .disabled;
      harness_jit.rdynamic = true;
      harness_jit.export_table = true;
 -    harness_jit.root_module.linkLibrary(lib_wasm_jit);
-+    if (b.option(bool, "abi9-prebuilt", "Verify the finished archive") orelse false)
-+        harness_jit.root_module.addObjectFile(b.path("pair/up/lib/libkwemu.a"))
-+    else
-+        harness_jit.root_module.linkLibrary(lib_wasm_jit);
++    if (b.option(bool, "abi9-prebuilt", "Verify the finished archive") orelse false) {
++        harness_jit.root_module.addObjectFile(b.path(if (atomics) "pair/smp/lib/libkwemu.a" else "pair/up/lib/libkwemu.a"));
++        if (atomics) {
++            harness_jit.shared_memory = true;
++            harness_jit.max_memory = 1024 * 1024 * 1024;
++        }
++    } else harness_jit.root_module.linkLibrary(lib_wasm_jit);
 +    b.step("abi9-harness", "Build the JIT harness").dependOn(&b.addInstallArtifact(harness_jit, .{}).step);
      b.installArtifact(harness_jit); // zig-out/bin/kwemu-harness-jit.wasm
      // The object a kernel links with the JIT (kernel/build.sh's default), so
      // that test/a64-test.mjs can check its imports too.
-@@ -267,4 +272,5 @@
+@@ -266,6 +274,8 @@
+
  fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
      const o = b.addOptions();
 +    o.addOption(bool, "compact_a64", false);
++    o.addOption(bool, "proven_ir", true);
      o.addOption(bool, "a64_ref", a64_ref);
      o.addOption(u32, "a64_fuzz", a64_fuzz);
+     o.addOption(u64, "a64_fuzz_seed", a64_fuzz_seed);
 --- a/src/a64/jit/emit.zig
 +++ b/src/a64/jit/emit.zig
-@@ -182,5 +182,15 @@
+@@ -181,6 +181,16 @@
+         .none => if (gen.decode(o.aux())) |f| gen.usage(f) else if (atomic.decode(o.aux())) |a| atomic.usage(a) else if (xzrLoad(o)) |l| mem.usage(l) else if (vec.decode(o.aux())) |v| vec.usage(v) else if (crc.decode(o.aux())) |x| crc.usage(x) else .{},
      };
  }
--
 +
 +pub fn prepareRegisters(e: *Emit) void {
 +    vec.flush(e);
@@ -43,12 +53,248 @@
 +}
 +
 +pub const emitSlice = @import("../compiler/abi9.zig").emitSlice;
-+
+
  pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
      const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
+@@ -296,6 +306,7 @@
+ pub const l_va = cm.l_va;
+ pub const l_e = cm.l_e;
+ pub const l_region = cm.l_region;
++pub const packed_i64_end = cm.l_vbase;
+
+ pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
+     return cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
+@@ -490,7 +501,8 @@
+ /// emitted (up to the highest local it uses, `Emit.top`; a group may be
+ /// empty).
+ pub fn locals(e: *Emit, region: bool) void {
+-    _ = region; // the region locals are among the first (common.zig)
++    _ = region;
++    e.startLocals();
+     e.op(if (e.simd) 0x04 else 0x01);
+     e.x.locals_at = e.reserve();
+     e.op(W.i64_t);
+--- a/src/a64/jit/bits.zig
++++ b/src/a64/jit/bits.zig
+@@ -524,6 +524,23 @@
+     }
+ }
+
++// Region and cluster prologues can assign different physical locals.
++// Match the high half's local.set and the same local at the register
++// write-back. The two destinations in this test have single-byte offsets.
++fn hasWideResult(wasm: []const u8, opcode: u8, dst: u8) bool {
++    var i: usize = 0;
++    while (i + 5 <= wasm.len) : (i += 1) {
++        const op = wasm[i..][0..5];
++        if (op[0] != 0xfc or op[1] != opcode or op[2] != W.local_set or op[4] != W.drop) continue;
++        const id = op[3];
++        if (id <= jc.l_jl or id >= cm.l_vbase) continue;
++        if (!@import("kwemu_options").proven_ir and id != cm.local(dst)) continue;
++        const store = [_]u8{ W.local_get, id, W.i64_store, 3, @intCast(cm.off(dst)) };
++        if (std.mem.indexOf(u8, wasm[i + 5 ..], &store) != null) return true;
++    }
++    return false;
++}
++
+ test "a64 jit bits: high multiply with and without wide Wasm instructions" {
+     if (!jc.enabled) return error.SkipZigTest;
+     const t = std.testing;
+@@ -578,8 +595,8 @@
+         try t.expectEqual(handbacks, st.handbacks);
+         // Both members share one module. Match each op through its local.set and drop.
+         const wasm = st.buf[0..st.max_bytes];
+-        try t.expectEqual(wide, std.mem.indexOf(u8, wasm, &.{ 0xfc, 0x16, W.local_set, @intCast(cm.local(2)), W.drop }) != null);
+-        try t.expectEqual(wide, std.mem.indexOf(u8, wasm, &.{ 0xfc, 0x15, W.local_set, @intCast(cm.local(0)), W.drop }) != null);
++        try t.expectEqual(wide, hasWideResult(wasm, 0x16, 2));
++        try t.expectEqual(wide, hasWideResult(wasm, 0x15, 0));
+     }
+ }
+ test "a64 jit bits: udiv" {
 --- a/src/emu/jitcore.zig
 +++ b/src/emu/jitcore.zig
-@@ -3167,11 +3167,7 @@
+@@ -64,6 +64,8 @@
+ const std = @import("std");
+ const builtin = @import("builtin");
+ const options = @import("kwemu_options");
++const short_encoding = options.proven_ir;
++const forward_locals = options.proven_ir;
+ const kwemu = @import("kwemu.zig");
+ const core = @import("../cpu/core.zig");
+ const Cpu = kwemu.Cpu;
+@@ -1684,10 +1686,26 @@
+     return struct {
+         const Op = I.Op;
+         const Use = I.Use;
++        const packed_end = if (options.proven_ir and @hasDecl(I, "packed_i64_end")) I.packed_i64_end else 0;
++        const LocalMap = if (packed_end == 0) struct {} else struct {
++            // Zero means unseen. The parameters (0..3) never move.
++            slots: [packed_end]u8 = undefined,
++            next: u8 = 0,
++
++            comptime {
++                std.debug.assert(packed_end > l_jl + 1 and packed_end <= 128);
++            }
++        };
+
+         pub const Emit = struct {
+             buf: *[buf_size]u8,
+             pos: usize = 0,
++            // After a local.set of a one-byte local, remember the exact
++            // byte boundary. Arbitrary intervening instructions invalidate it.
++            set_end: usize = 0,
++            // Keep the 8 KiB ABI 9 emitter allocation unchanged. The owner
++            // of this emission supplies a temporary map for its duration.
++            local_map: ?*LocalMap = null,
+             ok: bool = true,
+             mem32: bool,
+             /// The kernel's memory is shared (cap_shared): the import says so.
+@@ -1745,6 +1763,31 @@
+                 };
+             }
+
++            /// A v1 region shares a function. Each v2 cluster gets its own
++            /// function and starts allocating again at the first i64 local.
++            pub fn startLocals(e: *Emit) void {
++                if (packed_end == 0) return;
++                if (e.local_map) |map| map.* = .{ .slots = @splat(0), .next = l_jl + 1 };
++                e.top = 0;
++                e.set_end = 0;
++            }
++
++            // Map all three local instructions at the encoding boundary.
++            // Standalone instruction emitters without a locals section keep
++            // the logical numbering, as does the parameter-only v2 wrapper.
++            inline fn physical(e: *Emit, slot: u32) u32 {
++                if (packed_end == 0) return slot;
++                if (slot <= l_jl or slot >= packed_end) return slot;
++                const map = e.local_map orelse return slot;
++                const id = &map.slots[slot];
++                if (id.* == 0) {
++                    std.debug.assert(map.next < packed_end);
++                    id.* = map.next;
++                    map.next += 1;
++                }
++                return id.*;
++            }
++
+             pub fn op(e: *Emit, b: u8) void {
+                 if (e.pos < buf_size) {
+                     e.buf[e.pos] = b;
+@@ -1752,7 +1795,12 @@
+                 } else e.ok = false;
+             }
+             pub fn ops(e: *Emit, bs: []const u8) void {
+-                for (bs) |b| e.op(b);
++                // One bounds check for complete fixed opcode sequences. Keep
++                // the original byte-at-a-time overflow behavior at the edge.
++                if (short_encoding and bs.len <= buf_size - e.pos) {
++                    @memcpy(e.buf[e.pos..][0..bs.len], bs);
++                    e.pos += bs.len;
++                } else for (bs) |b| e.op(b);
+             }
+             pub fn uleb(e: *Emit, v0: u64) void {
+                 var v = v0;
+@@ -1802,8 +1850,12 @@
+                 return @alignCast(@fieldParentPtr("priv", priv));
+             }
+             pub fn k64(e: *Emit, v: u64) void {
+-                e.op(W.i64_const);
+-                e.sleb(@bitCast(v));
++                if (short_encoding and v +% 64 < 128) {
++                    e.ops(&.{ W.i64_const, @truncate(v & 127) });
++                } else {
++                    e.op(W.i64_const);
++                    e.sleb(@bitCast(v));
++                }
+             }
+             /// A SIMD instruction (prefix 0xfd, opcode as a u32 LEB).
+             pub fn vop(e: *Emit, code: u32) void {
+@@ -1816,23 +1868,43 @@
+                 e.op(lane);
+             }
+             pub fn k32(e: *Emit, v: i32) void {
+-                e.op(W.i32_const);
+-                e.sleb(v);
+-            }
+-            pub fn get(e: *Emit, l: u32) void {
++                if (short_encoding and v >= -64 and v < 64) {
++                    e.ops(&.{ W.i32_const, @intCast(v & 127) });
++                } else {
++                    e.op(W.i32_const);
++                    e.sleb(v);
++                }
++            }
++            inline fn immediate(e: *Emit, opcode: u8, value: u32) void {
++                if (short_encoding and value < 128) {
++                    e.ops(&.{ opcode, @intCast(value) });
++                } else {
++                    e.op(opcode);
++                    e.uleb(value);
++                }
++            }
++            pub fn get(e: *Emit, slot: u32) void {
++                const l = e.physical(slot);
++                // local.set n / local.get n is exactly local.tee n. Only
++                // rewrite a known instruction start, never scan immediates.
++                if (forward_locals and e.ok and e.pos >= 2 and e.pos == e.set_end and e.buf[e.pos - 1] == l) {
++                    e.buf[e.pos - 2] = W.local_tee;
++                    e.set_end = 0;
++                    return;
++                }
+                 if (l > e.top) e.top = l;
+-                e.op(W.local_get);
+-                e.uleb(l);
+-            }
+-            pub fn set(e: *Emit, l: u32) void {
++                e.immediate(W.local_get, l);
++            }
++            pub fn set(e: *Emit, slot: u32) void {
++                const l = e.physical(slot);
+                 if (l > e.top) e.top = l;
+-                e.op(W.local_set);
+-                e.uleb(l);
+-            }
+-            pub fn tee(e: *Emit, l: u32) void {
++                e.immediate(W.local_set, l);
++                if (forward_locals and l < 128) e.set_end = e.pos;
++            }
++            pub fn tee(e: *Emit, slot: u32) void {
++                const l = e.physical(slot);
+                 if (l > e.top) e.top = l;
+-                e.op(W.local_tee);
+-                e.uleb(l);
++                e.immediate(W.local_tee, l);
+             }
+             pub fn kf(e: *Emit, v: f64) void {
+                 e.op(W.f64_const);
+@@ -1863,9 +1935,12 @@
+                 if (e.mem32) e.op(W.i32_wrap);
+             }
+             pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
+-                e.op(opc);
+-                e.uleb(alignment);
+-                e.uleb(off);
++                if (short_encoding and alignment < 128 and off < 128) {
++                    e.ops(&.{ opc, alignment, @intCast(off) });
++                } else {
++                    e.immediate(opc, alignment);
++                    e.uleb(off);
++                }
+             }
+             /// Push *irqp (the CPU's word of pending interrupts). With a shared
+             /// memory another CPU sets it (an IPI: a TLB shootdown waits for the
+@@ -3094,6 +3169,9 @@
+             const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
+
+             const e = newEmit(cpu, rg);
++            var locals: LocalMap = .{};
++            e.local_map = &locals;
++            defer e.local_map = null;
+             if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, b, rg);
+             if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
+             // b's per-member state (a region's members set their own).
+@@ -3167,11 +3245,7 @@
                      e.open(W.loop, W.void_t);
                      if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
                  }
@@ -61,7 +307,17 @@
                  if (!full) e.handBack(u, pc);
                  if (self_loop) e.close();
              }
-@@ -3680,11 +3676,7 @@
+@@ -3265,6 +3339,9 @@
+             if (nc == 1) return null;
+
+             const e = newEmit(cpu, rg);
++            var locals: LocalMap = .{};
++            e.local_map = &locals;
++            defer e.local_map = null;
+             if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, rg.block(0), rg);
+             e.v2 = true;
+
+@@ -3680,11 +3757,7 @@
              e.open(W.loop, W.void_t);
              rg.self = e.nest;
              if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);

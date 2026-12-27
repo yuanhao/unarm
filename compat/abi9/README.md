@@ -8,11 +8,21 @@ The standalone UnoARM build uses ABI 7. Its archive cannot be linked into
 this kernel.
 
 The builder stages a copy of unkernel's CPU sources and applies
-`compiler.patch` to route single blocks and region members through
-`abi9.zig`. It reuses UnoARM's integer optimizer, selective IR, value
-passes and Wasm emitter. Unsupported instructions and members with FP
-entry checks use unkernel's normal emitter. Neither source tree is
-modified. Ordinary builds in both projects stay unchanged.
+`compiler.patch` there. For each translated block or region member,
+`abi9.zig` runs UnoARM's default proof compiler on the prefix authorized
+by upstream. The compiler can fold a predicate or simplify a shifted
+or extended operand. A failed proof leaves the integer optimizer and
+ordinary emitter in charge. Members with FP entry checks stay on
+upstream's instruction path to preserve precise hand-back points.
+
+The adapter packs scalar Wasm locals per function and forwards adjacent
+stores and reads through `local.tee`. It keeps ABI 9's vector, FP and
+page-window locals at their original indices. The map lives only for the
+duration of module emission, preserving upstream's 8 KiB emitter bound
+and CPU layout checks. The adapter keeps upstream's member loads, memory planner and
+worker coordination. Cross-block register allocation, indexed address
+grouping and the optional template bank are specific to UnoARM's ABI 7
+engine. Ordinary builds in both projects stay unchanged.
 
 ## Build and check
 
@@ -24,16 +34,23 @@ sh scripts/build-abi9.sh --test ../unkernel zig-out/abi9
 node compat/abi9/verify.mjs zig-out/abi9
 ```
 
-Every build runs the harness check against the UP archive. It compares
-the JIT with the reference interpreter for both 9 and 24 MiB CPU sizes,
-inspects folded predicate results in emitted Wasm and checks the ABI 9
-misaligned-SP event. The second command repeats this check. `--test`
-also runs upstream's `zig build test` in the staged tree. Its optional
-QEMU and memory32 comparisons need `QEMU_AARCH64` and `WASM_OPT` or
-the tools in their upstream locations.
+Every build links the finished UP and SMP archives into separate
+upstream harnesses. The SMP harness uses shared Wasm memory. For each
+archive, the checks compare JIT execution with the reference interpreter
+at 9 and 24 MiB CPU sizes. They inspect generated code for a folded
+conditional select, forwarding, scalar packing and signed extension.
+They also cover changing code at the same PC, dynamic conditions, short
+budgets, skipped loads and the exact misaligned-SP fault.
 
-The output includes `up/lib/libkwemu.a`, `smp/lib/libkwemu.a` (with
-wasm atomics) and the original `include/kw_emu.h`. In an unkernel tree
-with `KWEMU_PAIR` support, set it to the absolute output directory and
-follow `kernel/README.md` to build and boot both kernels. CPU tests alone
-do not validate a Linux boot or establish a performance improvement.
+The second command checks the header, archives and harnesses against
+the build's `checksums.json` before rerunning these checks. This detects
+accidental changes to a local pair. It does not authenticate a third-party
+build. The optional `--test` flag also runs upstream's `zig build test` in
+the staged tree. Its QEMU and memory32 comparisons need `QEMU_AARCH64`
+and `WASM_OPT` or the tools in their upstream locations.
+
+The output includes `up/lib/libkwemu.a`, `smp/lib/libkwemu.a` (with Wasm
+atomics) and the original `include/kw_emu.h`. In an unkernel tree with
+`KWEMU_PAIR` support, set it to the absolute output directory and follow
+`kernel/README.md` to build and boot both kernels. CPU harness checks
+alone do not validate Linux boot, concurrent execution or performance.
