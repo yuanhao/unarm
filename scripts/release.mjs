@@ -9,6 +9,7 @@ import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {gzipSync} from 'node:zlib';
+import {isReleaseVersion} from './release-version.mjs';
 
 const [mode, path, ...extra] = process.argv.slice(2);
 if (extra.length || !(mode === 'check' ? !path : ['local','verify'].includes(mode) && path))
@@ -16,10 +17,11 @@ if (extra.length || !(mode === 'check' ? !path : ['local','verify'].includes(mod
 const output = path && resolve(path);
 if (mode === 'local' && existsSync(output)) throw Error('Choose a new output directory');
 const text = (cmd, ...args) => execFileSync(cmd, args, {encoding:'utf8'}).trim();
-assert.equal(text('git','status','--porcelain'), '', 'Commit changes before preparing a candidate');
+assert.equal(text('git','status','--porcelain'), '', 'Commit changes before preparing a release build');
 const commit = text('git','rev-parse','--verify','HEAD^{commit}');
 const {version, private: isPrivate} = JSON.parse(text('git','show',commit + ':package.json'));
-assert.ok(isPrivate && /^\d+\.\d+\.\d+-rc\.\d+$/.test(version), 'Expected a private release candidate');
+assert.equal(isPrivate, true, 'Keep registry publishing disabled');
+assert.ok(isReleaseVersion(version), 'Expected X.Y.Z or X.Y.Z-rc.N');
 assert.equal(process.versions.node.split('.')[0], '24', 'Use Node 24 for release checks');
 assert.equal(text('zig','version'), '0.16.0');
 const base = 'unarm-' + version;
@@ -35,7 +37,7 @@ if (mode !== 'verify') {
   env.WASM_OPT = resolve(env.WASM_OPT);
   text(env.QEMU_AARCH64 || 'qemu-aarch64','--version');
 }
-const work = mkdtempSync(join(tmpdir(), 'unarm-rc-'));
+const work = mkdtempSync(join(tmpdir(), 'unarm-release-'));
 env.npm_config_cache = join(work,'npm-cache');
 const tree = join(work, base);
 const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {cwd, env, stdio:'inherit'});
