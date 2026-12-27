@@ -533,3 +533,64 @@ test "a64 jit optimizing compiler: scalar packing stops before vectors and i32 s
         try t.expect(e.ok);
     }
 }
+
+test "a64 jit optimizing compiler: direct baseline has a closed register-only domain" {
+    const baseline = @import("baseline.zig");
+    var seq = [_]O.Op{ .{ .h = .mov, .a = 1, .b = 2 }, .{ .h = .add_i }, .{ .h = .cbz } };
+    try t.expect(baseline.eligible(&seq));
+    for ([_]O.H{ .ldr64_i, .str64_i, .cbz_x, .b_f, .generic, .adds_i }) |op| {
+        seq[1].h = op;
+        try t.expect(!baseline.eligible(&seq));
+    }
+    seq[1].h = .adds_rr;
+    seq[2].h = .bcond;
+    try t.expect(baseline.eligible(&seq));
+    seq[0].b = O.tpidr_slot;
+    try t.expect(!baseline.eligible(&seq));
+}
+
+test "a64 jit optimizing compiler: direct loops agree with reference at every budget boundary" {
+    const std = @import("std");
+    const jc = @import("../../emu/jitcore.zig");
+    const machine = @import("../machine.zig");
+    const baseline = @import("baseline.zig");
+    var ms = [_]machine.Machine{ try machine.Machine.init(t.allocator), try machine.Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const base = 0x10000;
+    const cases = [_][8]u32{
+        // Add both inputs from the forwarded result. CBZ reads W3 only.
+        .{ 0x9100_0400, 0x8b00_0001, 0x2a01_03e2, 0x1100_0442, 0xcb02_0020, 0x5100_0463, 0x35ff_ff43, machine.svc0 },
+        // W and X logical immediates, MOVZ and flag-producing SUBS.
+        .{ 0xd280_00a2, 0x9240_1c41, 0xb240_0021, 0x5200_0020, 0x0b00_0000, 0xf100_0463, 0x54ff_ff41, machine.svc0 },
+        // SP as a source and destination, W wrapping, XZR, and a bit test.
+        .{ 0x9100_43ff, 0x9100_03e0, 0xd100_43ff, 0x4b00_03e1, 0xd503_201f, 0xd100_0463, 0x3707_ff43, machine.svc0 },
+    };
+    for (&ms) |*m| {
+        m.code(base, @as(*const [8 * cases.len]u32, @ptrCast(&cases)));
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    const before = baseline.test_emissions;
+    for (cases, 0..) |words, i| {
+        var items: [7]O.Op = undefined;
+        for (&items, 0..) |*o, j| o.* = O.decode(words[j], base + i * 32 + j * 4).op();
+        try t.expect(baseline.eligible(&items));
+        for ([_]u64{ 1, 2, 3, 0xffff_ffff_0000_0002 }) |n| {
+            for (1..33) |budget| {
+                for (&ms) |*m| {
+                    m.regs = .{ .pc = base + 32 * i, .nzcv = 0xf000_0000 };
+                    m.regs.x[0] = 0x7fff_ffff_ffff_ffff;
+                    m.regs.x[3] = n;
+                }
+                try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+                try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+            }
+        }
+    }
+    if (jc.enabled and @import("kwemu_options").baseline) {
+        try t.expect(baseline.test_emissions >= before + cases.len);
+        try t.expect(ms[0].cpu.priv.jit.entries >= cases.len);
+        try t.expectEqual(0, ms[0].cpu.priv.jit.fails);
+    } else try t.expectEqual(before, baseline.test_emissions);
+}

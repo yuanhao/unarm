@@ -184,6 +184,9 @@ pub fn prepareRegisters(e: *Emit) void {
 /// A followed conditional exit can skip bytes even on the continuing path.
 pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
     const options = @import("kwemu_options");
+    const baseline = @import("../compiler/baseline.zig");
+    if (options.baseline and self_loop and e.rg == null and baseline.eligible(all))
+        return baseline.emit(e, all, b);
     if (!options.unoarm_ir or options.selective_ir or options.proven_ir) {
         const opt = @import("optimizer.zig");
         var pc = b.pc;
