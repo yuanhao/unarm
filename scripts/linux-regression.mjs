@@ -73,7 +73,8 @@ cat corpus/*.txt >rows`);
 } finally {
   await vm.stop();
 }
-const {jit, jitCpus} = vm.stats();
+const {cpus, jit, jitCpus} = vm.stats();
+assert.equal(cpus, 4, "Expected four active guest CPUs");
 const {compiled, failed, refused} = jit;
 if (jitCpus) {
   assert.equal(jitCpus.length, 4);
