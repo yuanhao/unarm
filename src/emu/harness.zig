@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const kw = @import("kw_h");
+const inputs = @import("harness_files.zig");
 
 pub const Host = struct {
     write: *const fn (fd: i32, bytes: []const u8) void,
@@ -79,6 +80,13 @@ const EINVAL = 22;
 const ENOTTY = 25;
 const ESPIPE = 29;
 const ENOSYS = 38;
+const EACCES = 13;
+const ENOTDIR = 20;
+const EMFILE = 24;
+const EROFS = 30;
+const ERANGE = 34;
+const ENAMETOOLONG = 36;
+const address_limit: u64 = 1 << 48;
 
 pub const Stats = struct {
     syscalls: u64 = 0,
@@ -102,6 +110,7 @@ pub const Machine = struct {
     exit_code: ?u8 = null,
     rng: u64 = 0x9e37_79b9_7f4a_7c15,
     stats: Stats = .{},
+    files: inputs.Files = .{},
 
     pub fn init(host: Host, opt: Options, mem: []align(4096) u8, cpu_block: *align(8) [kw.KW_CPU_SIZE]u8) Machine {
         var m: Machine = .{ .host = host, .opt = opt, .mem = mem, .cpu = @ptrCast(cpu_block) };
@@ -197,8 +206,10 @@ pub const Machine = struct {
 
     /// Kernel-side access to user memory (copy_{to,from}_user): returns the
     /// host bytes of the page containing `va`, from `va` to the page end.
-    fn userPage(m: *Machine, va: u64) ?[]u8 {
+    fn userPage(m: *Machine, va: u64, access: u64) ?[]u8 {
+        if (va >= address_limit) return null;
         const s = m.slot(va, false) orelse return null;
+        if (s.* & access != access) return null;
         if (s.* & pte_v == 0) {
             if (s.* & pte_resv == 0) return null;
             m.populate(s);
@@ -207,21 +218,49 @@ pub const Machine = struct {
         return m.hostPtr(((s.* >> 10) & ((1 << 44) - 1)) << 12)[off..page];
     }
 
-    fn copyOut(m: *Machine, va: u64, bytes: []const u8) bool {
+    /// Debugger access must never fault pages in or change the execution state.
+    pub fn inspect(m: *Machine, va: u64, out: []u8) bool {
+        if (va >= address_limit or out.len > address_limit - va) return false;
         var done: usize = 0;
-        while (done < bytes.len) {
-            const p = m.userPage(va + done) orelse return false;
-            const n = @min(p.len, bytes.len - done);
-            @memcpy(p[0..n], bytes[done..][0..n]);
+        while (done < out.len) {
+            const addr = va + done;
+            const entry = (m.slot(addr, false) orelse return false).*;
+            if (entry & pte_r == 0) return false;
+            const offset = addr & (page - 1);
+            const n = @min(out.len - done, page - offset);
+            const dst = out[done..][0..n];
+            if (entry & pte_v != 0) {
+                if (entry & pte_u == 0) return false;
+                const frame = ((entry >> 10) & ((1 << 44) - 1)) << 12;
+                if (frame < pa_base or frame - pa_base >= m.next_frame) return false;
+                @memcpy(dst, m.hostPtr(frame)[offset..][0..n]);
+            } else if (entry & pte_resv != 0) {
+                @memset(dst, 0);
+            } else return false;
             done += n;
         }
         return true;
     }
 
+    fn copyOut(m: *Machine, va: u64, bytes: []const u8) bool {
+        return m.copyBytes(va, bytes, pte_w) == bytes.len;
+    }
+
+    fn copyBytes(m: *Machine, va: u64, bytes: []const u8, access: u64) usize {
+        var done: usize = 0;
+        while (done < bytes.len) {
+            const p = m.userPage(va + done, access) orelse return done;
+            const n = @min(p.len, bytes.len - done);
+            @memcpy(p[0..n], bytes[done..][0..n]);
+            done += n;
+        }
+        return done;
+    }
+
     fn copyIn(m: *Machine, va: u64, out: []u8) bool {
         var done: usize = 0;
         while (done < out.len) {
-            const p = m.userPage(va + done) orelse return false;
+            const p = m.userPage(va + done, pte_r) orelse return false;
             const n = @min(p.len, out.len - done);
             @memcpy(out[done..][0..n], p[0..n]);
             done += n;
@@ -286,7 +325,8 @@ pub const Machine = struct {
                 s.* |= protPte(prot);
                 if (s.* & pte_v == 0) s.* |= pte_resv;
             }
-            if (!m.copyOut(vaddr, image[@intCast(off)..][0..@intCast(filesz)])) return error.BadElf;
+            // Only the loader may initialize read-only text.
+            if (m.copyBytes(vaddr, image[@intCast(off)..][0..@intCast(filesz)], 0) != filesz) return error.BadElf;
             max_end = @max(max_end, end);
         }
         m.brk_start = max_end;
@@ -507,24 +547,18 @@ pub const Machine = struct {
         const nr = m.regs.x[8];
         const a = m.regs.x[0..6].*;
         const ret: u64 = switch (nr) {
+            17 => if (a[1] < 2) neg(ERANGE) else if (m.copyOut(a[0], "/\x00")) 2 else neg(EFAULT), // getcwd
             29 => neg(ENOTTY), // ioctl
-            56, 48, 78 => neg(ENOENT), // openat, faccessat, readlinkat
-            57 => 0, // close
-            62 => neg(ESPIPE), // lseek
-            63 => 0, // read: EOF
+            48, 56, 79 => m.pathCall(nr, a), // faccessat, openat, newfstatat
+            57 => if (m.files.close(a[0])) 0 else neg(EBADF),
+            62 => m.sysSeek(a[0], a[1], a[2]),
+            63 => m.sysRead(a[0], a[1], a[2], null),
             64 => m.sysWrite(a[0], a[1], a[2]),
-            66 => blk: { // writev
-                var total: u64 = 0;
-                for (0..a[2]) |i| {
-                    const base = m.get64(a[1] + i * 16) orelse break :blk neg(EFAULT);
-                    const len = m.get64(a[1] + i * 16 + 8) orelse break :blk neg(EFAULT);
-                    const r = m.sysWrite(a[0], base, len);
-                    if (@as(i64, @bitCast(r)) < 0) break :blk r;
-                    total += r;
-                }
-                break :blk total;
-            },
-            79, 80, 291 => neg(ENOSYS), // fstatat, fstat, statx
+            65, 66 => m.vectorIO(nr == 65, a[0], a[1], a[2]), // readv, writev
+            67 => m.sysRead(a[0], a[1], a[2], a[3]), // pread64
+            78 => neg(ENOENT), // readlinkat
+            80 => m.fdStat(a[0], a[1]),
+            291 => neg(ENOSYS), // statx
             93, 94 => { // exit, exit_group
                 m.exit_code = @truncate(a[0]);
                 return;
@@ -583,11 +617,105 @@ pub const Machine = struct {
         return (v + page - 1) & ~(page - 1);
     }
 
+    // The guest sees only its supplied read-only files, rooted at /.
+    fn pathCall(m: *Machine, nr: u64, a: [6]u64) u64 {
+        var path: [4096]u8 = undefined;
+        var used: usize = 0;
+        while (used < path.len) {
+            const bytes = m.userPage(a[1] + used, pte_r) orelse return neg(EFAULT);
+            const part = bytes[0..@min(bytes.len, path.len - used)];
+            const n = std.mem.indexOfScalar(u8, part, 0) orelse part.len;
+            @memcpy(path[used..][0..n], part[0..n]);
+            used += n;
+            if (n < part.len) break;
+        }
+        if (used == path.len) return neg(ENAMETOOLONG);
+        if (used == 0) {
+            if (nr == 79 and a[3] & 0x1000 != 0) return m.fdStat(a[0], a[2]); // AT_EMPTY_PATH
+            return neg(ENOENT);
+        }
+        const dirfd: i32 = @bitCast(@as(u32, @truncate(a[0])));
+        if (path[0] != '/' and dirfd != -100) return neg(if (m.files.lookup(a[0]) != null) ENOTDIR else EBADF);
+        const flags = a[2];
+        if (nr == 56 and flags & (3 | 0o100 | 0o1000 | 0o2000) != 0) return neg(EROFS);
+        const file = m.files.find(path[0..used]) orelse return neg(ENOENT);
+        if (nr == 79) return m.writeStat(file, a[2]);
+        if (nr == 48) {
+            if (flags > 7) return neg(EINVAL);
+            return if (flags & 3 == 0) 0 else neg(EACCES);
+        }
+        if (flags & 0o40000 != 0) return neg(ENOTDIR); // O_DIRECTORY
+        if (flags & 0o10000000 != 0) return neg(EINVAL); // O_PATH
+        return m.files.open(file) orelse neg(EMFILE);
+    }
+
+    fn fdStat(m: *Machine, fd: u64, dst: u64) u64 {
+        if (fd < 3 and m.files.std_open[fd]) return m.writeStat(.{}, dst);
+        const file = m.files.lookup(fd) orelse return neg(EBADF);
+        return m.writeStat(file.*, dst);
+    }
+
+    fn writeStat(m: *Machine, file: inputs.Input, dst: u64) u64 {
+        // Linux asm-generic struct stat, 64-bit little-endian. Fixed uid,
+        // gid and timestamps, block count in 512-byte units.
+        var stat: [128]u8 = @splat(0);
+        std.mem.writeInt(u64, stat[8..16], file.inode, .little);
+        std.mem.writeInt(u32, stat[16..20], if (file.inode == 0) 0o10600 else 0o100444, .little);
+        std.mem.writeInt(u32, stat[20..24], 1, .little);
+        std.mem.writeInt(u64, stat[48..56], file.bytes.len, .little);
+        std.mem.writeInt(u32, stat[56..60], 4096, .little);
+        std.mem.writeInt(u64, stat[64..72], (file.bytes.len + 511) / 512, .little);
+        return if (m.copyOut(dst, &stat)) 0 else neg(EFAULT);
+    }
+
+    fn sysSeek(m: *Machine, fd: u64, raw: u64, whence: u64) u64 {
+        if (fd < 3 and m.files.std_open[fd]) return neg(ESPIPE);
+        const file = m.files.lookup(fd) orelse return neg(EBADF);
+        const base: i64 = switch (whence) {
+            0 => 0,
+            1 => @intCast(file.offset),
+            2 => @intCast(file.bytes.len),
+            else => return neg(EINVAL),
+        };
+        const position = std.math.add(i64, base, @bitCast(raw)) catch return neg(EINVAL);
+        if (position < 0) return neg(EINVAL);
+        file.offset = @intCast(position);
+        return file.offset;
+    }
+
+    fn sysRead(m: *Machine, fd: u64, dst: u64, len: u64, position: ?u64) u64 {
+        const file = m.files.lookup(fd) orelse return neg(EBADF);
+        if (position != null and fd == 0) return neg(ESPIPE);
+        const offset = position orelse file.offset;
+        if (offset > std.math.maxInt(i64)) return neg(EINVAL);
+        if (len == 0 or offset >= file.bytes.len) return 0;
+        const data = file.bytes[offset..];
+        const n = m.copyBytes(dst, data[0..@min(len, data.len)], pte_w);
+        if (n == 0) return neg(EFAULT);
+        if (position == null) file.offset += n;
+        return n;
+    }
+
+    fn vectorIO(m: *Machine, reading: bool, fd: u64, vec: u64, count: u64) u64 {
+        if (count > 1024) return neg(EINVAL);
+        if (vec > address_limit) return neg(EFAULT);
+        var total: u64 = 0;
+        for (0..count) |i| {
+            const base = m.get64(vec + i * 16) orelse return if (total != 0) total else neg(EFAULT);
+            const len = m.get64(vec + i * 16 + 8) orelse return if (total != 0) total else neg(EFAULT);
+            const n = if (reading) m.sysRead(fd, base, len, null) else m.sysWrite(fd, base, len);
+            if (@as(i64, @bitCast(n)) < 0) return if (total != 0) total else n;
+            total += n;
+            if (n < len) break;
+        }
+        return total;
+    }
+
     fn sysWrite(m: *Machine, fd: u64, buf: u64, len: u64) u64 {
-        if (fd != 1 and fd != 2) return neg(EBADF);
+        if ((fd != 1 and fd != 2) or !m.files.std_open[fd]) return neg(EBADF);
         var done: u64 = 0;
         while (done < len) {
-            const p = m.userPage(buf + done) orelse return if (done > 0) done else neg(EFAULT);
+            const p = m.userPage(buf + done, pte_r) orelse return if (done > 0) done else neg(EFAULT);
             const n = @min(p.len, len - done);
             m.host.write(@intCast(fd), p[0..@intCast(n)]);
             done += n;

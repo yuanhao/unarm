@@ -4,6 +4,14 @@ export type Mode = 'jit' | 'decoded' | 'reference'
 export interface Options {
   /** Complete argv, including the program name. */
   argv?: readonly string[]
+  /** Fixed stdin bytes. Strings are UTF-8. Reads after the last byte return EOF. */
+  stdin?: string | Uint8Array
+  /** Explicit guest environment. Replaces the built-in defaults if provided. */
+  env?: Readonly<Record<string, string>>
+  /** Read-only memory files indexed by absolute guest path. */
+  files?: Readonly<Record<string, string | Uint8Array>>
+  /** Drive clock_gettime from retired instructions at 10 ns per instruction. */
+  deterministic?: boolean
   mode?: Mode
   /** Enable direct transfers between JIT modules on engines with Wasm tail calls. */
   chain?: boolean
@@ -24,6 +32,10 @@ export interface Output {stdout: Uint8Array, stderr: Uint8Array}
 export interface Guest {
   state(): State
   step(budget?: number): State
+  /** Stop before executing any of up to 256 PCs, including the initial PC. */
+  runUntil(budget: number, breakpoints: readonly bigint[]): State
+  /** Copy up to 1 MiB of readable guest virtual memory without changing guest state. */
+  readMemory(address: bigint, length: number): Uint8Array
   output(): Output
 }
 export interface Engine {
