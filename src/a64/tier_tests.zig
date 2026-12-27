@@ -2890,3 +2890,17 @@ test "a64 tier: decoded equality exits retain the visible flags at each possible
         }
     }
 }
+
+test "a64 tier: decoded dispatch budget can split an overlap without hiding a branch" {
+    const plan = @import("plan.zig");
+    // LDR/CBZ and LDR/LDR are primary. MOV/LDR is in the extended set.
+    var seq = [_]ops.Op{ .{ .h = .mov }, .{ .h = .ldr64_i }, .{ .h = .ldr64_i }, .{ .h = .cbz_x }, .{ .h = .goto } };
+    const original = seq;
+    plan.plan(&seq);
+    try t.expectEqual(options.full_pairs, @intFromEnum(seq[0].h) >= plan.kinds);
+    try t.expect(@intFromEnum(seq[1].h) >= plan.kinds);
+    try t.expect(@intFromEnum(seq[2].h) >= plan.kinds);
+    try t.expectEqual(ops.H.cbz_x, seq[3].h);
+    plan.expand(&seq);
+    try t.expectEqualSlices(u8, std.mem.asBytes(&original), std.mem.asBytes(&seq));
+}
