@@ -8,8 +8,8 @@ const args = ['host.ts', 'image', 'a', 'b'];
 const plan = flags => schedule(parseComparison([...args, ...flags]));
 
 function guest(pair, wall, cpu = wall) {
-  const focus = pair.suite === 'focus';
-  const names = ['shell-sort', 'vim-edit'];
+  const focus = pair.suite !== 'full';
+  const names = pair.suite === 'git-python' ? ['git-batch', 'python-batch'] : ['shell-sort', 'vim-edit'];
   if (!focus) names.push('sqlite', 'gzip', 'git-batch', 'python-batch', 'image-batch');
   if (pair.reverse) names.reverse();
   const jobs = [];
@@ -37,6 +37,7 @@ test('reject incomplete inputs, duplicate switches and unbounded pair counts', (
   assert.throws(() => parseComparison(args.slice(1)), /Usage/);
   assert.throws(() => parseComparison([...args.slice(1),'--full']), /Usage/);
   for (const flags of [['--typo'], ['--focus','--full'], ['--reverse','--reverse'], ['--cycles'],
+    ['--git-python','--focus'], ['--full','--git-python'], ['--git-python','--git-python'],
     ['--cycles','1','--cycles','1'], ...['0','-1','1.5','9','999','NaN'].map(x => ['--cycles',x])])
     assert.throws(() => plan(flags), /Usage/);
 });
@@ -82,4 +83,31 @@ test('focused rounds are summed within a boot and never counted as independent p
   const suite = rows.filter(r => r.job === 'suite');
   assert.deepEqual(suite.map(r => [r.group,r.wall.deltaMs]), [['all',12],['first',2],['later',10]]);
   assert(suite.every(r => r.wall.deltaPct === 10));
+});
+
+test('Git and Python run only on request, with three checked rounds per pair', () => {
+  const planRows = plan(['--git-python','--reverse']);
+  assert.deepEqual(planRows.map(p => p.order), ['AB','BA','BA','AB']);
+  assert.deepEqual(planRows.map(p => p.reverse), [true,false,true,false]);
+  const pairs = planRows.map(pair => {
+    assert.equal(pair.suite, 'git-python');
+    const b = guest(pair, 10, 4);
+    for (const job of b.jobs) {
+      if (job.name === 'git-batch') job.ms += job.round;
+      else job.cpuMs -= job.round;
+    }
+    return {...pair, A:readResult(guest(pair,10,4),pair), B:readResult(b,pair)};
+  });
+  const {rows,pairs:count} = summarize(pairs,'git-python');
+  assert.equal(count,4);
+  assert.deepEqual(rows.map(r => [r.group,r.job,r.wall.deltaMs,r.cpu.deltaMs]), [
+    ['all','git-batch',6,0], ['all','python-batch',0,-6], ['all','suite',6,-6],
+    ['first','git-batch',1,0], ['first','python-batch',0,-1], ['first','suite',1,-1],
+    ['later','git-batch',5,0], ['later','python-batch',0,-5], ['later','suite',5,-5],
+  ]);
+  const pair = planRows[0];
+  assert.throws(() => readResult(guest({...pair,suite:'focus'},10),pair), /Unexpected job/);
+  const short = guest(pair,10);
+  short.jobs.pop();
+  assert.throws(() => readResult(short,pair), /Unexpected job count/);
 });

@@ -9,10 +9,12 @@ import assert from 'node:assert/strict';
 
 const [host, image, pack, ...options] = process.argv.slice(2);
 if (!pack || new Set(options).size !== options.length ||
-    options.some(flag => !['--reverse', '--focus'].includes(flag)))
-  throw Error('Usage: node --experimental-wasm-jspi scripts/linux-regression.mjs host/js/node.ts image.erofs kernel.pack [--reverse] [--focus]');
+    options.some(flag => !['--reverse', '--focus', '--git-python'].includes(flag)) ||
+    (options.includes('--focus') && options.includes('--git-python')))
+  throw Error('Usage: node --experimental-wasm-jspi scripts/linux-regression.mjs host/js/node.ts image.erofs kernel.pack [--reverse] [--focus | --git-python]');
 const reverse = options.includes('--reverse');
-const focus = options.includes('--focus');
+const focus = options.includes('--focus') ? ['shell-sort', 'vim-edit']
+  : options.includes('--git-python') ? ['git-batch', 'python-batch'] : null;
 const {createKernel} = await import(pathToFileURL(resolve(host)));
 const kernel = new Uint8Array(await readFile(pack));
 const vm = await createKernel({
@@ -54,7 +56,7 @@ for i in range(64):
 PY
 git -C corpus add .
 cat corpus/*.txt >rows`);
-  const selected = focus ? jobs.filter(([name]) => name === 'shell-sort' || name === 'vim-edit') : jobs;
+  const selected = focus ? jobs.filter(([name]) => focus.includes(name)) : jobs;
   if (reverse) selected.reverse();
   for (let round = 1; round <= (focus ? 3 : 1); round++) {
     for (const [name, command, expected] of selected) {

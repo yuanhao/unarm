@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 
 const runner = fileURLToPath(new URL('./linux-regression.mjs', import.meta.url));
 const jobs = ['shell-sort', 'vim-edit', 'sqlite', 'gzip', 'git-batch', 'python-batch', 'image-batch'];
-const usage = 'Usage: node scripts/compare-linux.mjs HOST IMAGE CONTROL CANDIDATE [--cycles 1..8] [--full | --focus] [--reverse]';
+const usage = 'Usage: node scripts/compare-linux.mjs HOST IMAGE CONTROL CANDIDATE [--cycles 1..8] [--full | --focus | --git-python] [--reverse]';
 
 export function parseComparison(args) {
   const [host, image, control, candidate, ...flags] = args;
@@ -23,7 +23,7 @@ export function parseComparison(args) {
     seen.add(flag);
     if (flag === '--cycles' && /^[1-8]$/.test(flags[i+1])) cycles = Number(flags[++i]);
     else if (flag === '--reverse') reverse = true;
-    else if (!suite && (flag === '--full' || flag === '--focus')) suite = flag.slice(2);
+    else if (!suite && ['--full', '--focus', '--git-python'].includes(flag)) suite = flag.slice(2);
     else throw Error(usage);
   }
   return {paths, cycles, reverse, suites: suite ? [suite] : ['full', 'focus']};
@@ -42,6 +42,7 @@ export function schedule({cycles, reverse, suites}) {
 }
 
 function jobNames(suite) {
+  if (suite === 'git-python') return ['git-batch', 'python-batch'];
   return suite === 'focus' ? jobs.slice(0, 2) : jobs.slice();
 }
 
@@ -53,7 +54,7 @@ export function readResult(result, {suite, reverse}) {
     throw Error('Invalid final JIT audit');
   const names = jobNames(suite);
   if (reverse) names.reverse();
-  const count = names.length * (suite === 'focus' ? 3 : 1);
+  const count = names.length * (suite === 'full' ? 1 : 3);
   if (result.reverse !== reverse || !Array.isArray(result.jobs) || result.jobs.length !== count)
     throw Error('Unexpected job count or order');
   const entries = result.jobs.map(({round, name, ms, cpuMs}, i) => {
@@ -85,7 +86,7 @@ export function summarize(pairs, suite) {
   const runs = pairs.filter(pair => pair.suite === suite);
   if (!runs.length) throw Error('No matching pairs');
   const rows = [];
-  const groups = suite === 'focus' ? ['all', 'first', 'later'] : ['all'];
+  const groups = suite === 'full' ? ['all'] : ['all', 'first', 'later'];
   for (const group of groups) {
     for (const job of [...jobNames(suite), 'suite']) {
       function total(run, key) {
@@ -131,7 +132,7 @@ async function compareLinux(options) {
       verifyInputs();
       const args = ['--experimental-wasm-jspi', runner, resolve(host), resolve(image), resolve(kernels[arm])];
       if (pair.reverse) args.push('--reverse');
-      if (pair.suite === 'focus') args.push('--focus');
+      if (pair.suite !== 'full') args.push('--' + pair.suite);
       console.error(pair.suite, 'cycle', pair.cycle, 'pair', pairs.length + 1, arm, pair.reverse ? 'reverse' : 'forward');
       const output = execFileSync(process.execPath, args, {
         encoding:'utf8', stdio:['ignore','pipe','inherit'], maxBuffer:256*1024, timeout:600_000, killSignal:'SIGKILL',
