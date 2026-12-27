@@ -3,12 +3,13 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 const assets = new Set(['index.html', 'examples/sum.S', 'examples/worker.mjs', 'examples/ui.mjs',
-  'lib/index.mjs', 'lib/jit.mjs', 'zig-out/unoarm.wasm', 'zig-out/sum.elf', 'LICENSE']);
+  'examples/style.css', 'examples/disasm.mjs', 'lib/debugger.mjs', 'lib/index.mjs', 'lib/jit.mjs', 'zig-out/unoarm.wasm', 'zig-out/sum.elf', 'zig-out/predicates.elf', 'zig-out/integer.elf',
+  'zig-out/countdown.elf', 'zig-out/linux-filter.elf', 'LICENSE']);
 const port = Number(process.env.PORT ?? 8024);
 const server = createServer(async (req, res) => {
   const file = req.url === '/' ? 'index.html' : req.url.slice(1);
   if (!assets.has(file)) return res.writeHead(404).end();
-  const type = file.endsWith('html') ? 'text/html' : file.endsWith('mjs') ? 'text/javascript' :
+  const type = file.endsWith('.css') ? 'text/css' : file.endsWith('html') ? 'text/html' : file.endsWith('mjs') ? 'text/javascript' :
     file.endsWith('wasm') ? 'application/wasm' : file.endsWith('elf') ? 'application/octet-stream' : 'text/plain';
   try {
     const bytes = await readFile(new URL('../' + file, import.meta.url));
