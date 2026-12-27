@@ -1,21 +1,16 @@
 # UnARM release notes
 
-## 0.2.0-rc.4 · Developer preview
+## 0.2.0 · First release under the UnARM name
 
 Run a trusted static ARM64 Linux executable in a desktop browser or Node.js 24. Try [rewinding a store](README.md#try-the-debugger), then [embed the engine](docs/sdk.md) in a project.
 
-### Changes since RC3
-
-- ABI 7 shared-memory builds now specialize 64 common ARM64 instruction pairs. Extra reuse of register inputs and checked addresses across blocks is opt-in with `-Dunarm-region-reuse=true`. These changes address the Git and Python regressions in the Linux integration. The standalone SDK retains its 36-pair policy.
-- [Linux comparisons](docs/linux-regression.md) support `--git-python` to repeat both workloads in alternating kernel order. The release checks also exercise the shared-memory compiler.
-- [The debugger walkthrough](README.md#try-the-debugger) now shows how to save a checkpoint, finish a program and verify the replay.
-
 ### Changes since 0.1.0
 
-- The [compiler](docs/engine.md) simplifies integer operations and branches when it can prove the result. It can reuse register inputs and checked memory addresses across blocks. The decoded interpreter specializes a smaller set of common instruction pairs.
-- A direct compiler for short loops and an adaptive compilation policy are available as [build options](docs/engine.md#choosing-an-execution-tier). Both stay off by default. Early compilation can cost more than it saves on a short run.
-- The [code cache](docs/code-cache.md) can defer compilation when restoring Wasm. You control storage and persistence. The [ABI 9 adapter](compat/abi9/README.md) also supports optional translation reuse across CPU workers.
-- The offline debugger includes source information and license notices. Candidate builds test the installed CLI, TypeScript API, browser debugger and CPU against reference workloads.
+- **Offline debugging.** The [Countdown walkthrough](README.md#try-the-debugger) shows how to stop before a store, inspect a byte, rewind the instruction and verify a saved replay. The offline file includes source revision information and license notices.
+- **Compilation.** The [compiler](docs/engine.md) simplifies integer operations and branches when it can prove the result. A direct compiler for short loops and an adaptive compilation policy are available as [build options](docs/engine.md#choosing-an-execution-tier). Both stay off by default.
+- **Linux integration.** ABI 7 shared-memory builds specialize 64 common ARM64 instruction pairs. Extra reuse of register inputs and checked addresses across blocks is opt-in with `-Dunarm-region-reuse=true`. These settings addressed Git and Python regressions during testing. The standalone SDK specializes 36 pairs.
+- **Code reuse.** The [code cache](docs/code-cache.md) can defer compilation when restoring Wasm. You control storage and persistence. The [ABI 9 adapter](compat/abi9/README.md) supports optional translation reuse across CPU workers.
+- **Verification.** [Linux comparisons](docs/linux-regression.md) support `--git-python` to repeat both workloads in alternating kernel order. The [release checks](docs/release.md) exercise the shared-memory compiler, installed CLI, TypeScript API, offline debugger and CPU reference workloads.
 
 ### Migrating from UnoARM
 

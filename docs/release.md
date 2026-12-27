@@ -1,8 +1,8 @@
-# Prepare and verify a local UnARM candidate
+# Prepare and verify a local UnARM release
 
-The [developer preview](../CHANGELOG.md) uses downloadable files. The scripts only build and verify local files. They leave Git refs, repository visibility and registries unchanged. The SDK keeps `private: true` to prevent registry publishing. You can still install its tarball. Use a new version for a different release.
+[UnARM releases](../CHANGELOG.md) use downloadable files. The scripts only build and verify local files. They leave Git refs, repository visibility and registries unchanged. The SDK keeps `private: true` to prevent registry publishing. You can still install its tarball. Use `X.Y.Z` for a final version or `X.Y.Z-rc.N` for a release candidate. Keep the leading `v` for Git tags only. Rebuild from the final commit so the manifest and embedded source link match the files.
 
-## What this candidate supports
+## Supported configurations
 
 | Surface | Scope |
 | --- | --- |
@@ -38,12 +38,12 @@ Commit the source changes first. Check out the commit or tag to test. Ensure `gi
 npm run release:check
 ```
 
-To keep a candidate, run the following **instead**. Choose a new directory outside the checkout with an existing parent directory. Use the same checkout and toolchain for both commands.
+To keep the release files, run the following **instead**. Choose a new directory outside the checkout with an existing parent directory. Use the same checkout and toolchain for both commands.
 
 ```sh
-npm run release:local -- ../unarm-candidate
-npm run release:verify -- ../unarm-candidate
-(cd ../unarm-candidate && shasum -a 256 -c SHA256SUMS)
+npm run release:local -- ../unarm-bundle
+npm run release:verify -- ../unarm-bundle
+(cd ../unarm-bundle && shasum -a 256 -c SHA256SUMS)
 ```
 
 The first command performs the full check and writes five files only after all checks pass.
@@ -66,7 +66,7 @@ Keep all five files from the same build together. For a first-use check, open `u
 2. Run the CPU suite. Missing QEMU comparisons or a skipped Wasm32 lowering fail the check. Review the log for architecture-specific test skips.
 3. Build the offline debugger. Pack the SDK and verify the source, license and binary entries. Install it offline in a fresh consumer project with install scripts disabled. Type-check and run [the consumer](../test/release-consumer.mts) against both engines. Confirm the installed CLI prints `500000500000`.
 4. Open the offline file in Chromium using [the browser test](../test/browser.mjs). Verify examples, breakpoints, memory, rewind, replay, ELF handling and zero HTTP requests. Check IndexedDB persistence in an [isolated browser context](../test/code-cache-browser.mjs) using intercepted local files.
-5. Rebuild and compare the candidate. Keep the corresponding source archive with the binaries.
+5. Rebuild and compare the release files. Keep the corresponding source archive with the binaries.
 
 [CI](../.github/workflows/check.yml) runs these checks on pull requests and manual dispatch with read-only repository access. It keeps no release artifacts. Installation of test tools needs network access. The regression workloads use local fixtures. Changes affecting kernel execution also require separate [Linux application comparisons](linux-regression.md) and [desktop checks](../CONTRIBUTING.md#release-checks) on an appropriate host. Record those outcomes separately, including errors and skipped checks. CI cannot establish a full-system performance claim.
 
@@ -74,4 +74,4 @@ Keep all five files from the same build together. For a first-use check, open `u
 
 For an invitation-only build, give each tester a direct way to reach the maintainer. Confirm a private reply with a harmless test message before accepting details. Follow the [reporting policy](../SECURITY.md#invited-preview-testers). Keep the recipient and all reports out of the bundle.
 
-For a public preview, verify [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) on the intended repository. Confirm that a non-maintainer can open the private advisory form and that the maintainer receives notifications. A successful build or an ordinary issue form cannot establish delivery. If using another confidential route, document and test that route before announcing it. Never send sensitive details in a public test.
+For a public release, verify [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) on the intended repository. Confirm that a non-maintainer can open the private advisory form and that the maintainer receives notifications. A successful build or an ordinary issue form cannot establish delivery. If using another confidential route, document and test that route before announcing it. Never send sensitive details in a public test.
