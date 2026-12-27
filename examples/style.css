@@ -75,6 +75,10 @@ pre:empty:after{content:'Waiting for program output…';color:var(--sub)}
 #error{margin:12px 0}
 footer{justify-content:space-between;padding:17px 0;color:var(--sub);font-size:12px;gap:10px;flex-wrap:wrap}
 footer a{text-decoration:underline}
+#notices{border-top:1px solid var(--line);padding:14px 0 24px;color:var(--sub);font-size:13px}
+#notices summary{cursor:pointer;color:var(--mint)}
+#notices a{text-decoration:underline;overflow-wrap:anywhere}
+#notices pre{margin:8px 0 20px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 var(--mono);max-height:45vh;overflow:auto}
 @media(min-height:900px){#code{height:calc(17 * var(--row) + 6px)}}
 @media(max-width:1110px){.workbench,.lower{grid-template-columns:1fr 1fr}#bank{font-size:12px}#bank div{padding:0 10px}.code{grid-template-columns:40px 111px 1fr}.word{display:none}#memory span{margin-right:10px}#memory b{margin-left:10px}}
 @media(max-width:900px){.workbench,.lower{grid-template-columns:minmax(0,1fr)}.toolbar,.timeline{flex-wrap:wrap;gap:6px}.spacer{flex-basis:100%}#track{order:5;flex-basis:100%;margin:10px 0}.timeline label{margin-right:auto}.product{display:none}.brand{margin-right:auto}nav{gap:14px}#demo{min-width:0}.head{padding:0 11px}button,select{font-size:13px;padding:0 8px}.code{font-size:12px;grid-template-columns:32px 97px 1fr}#memory,pre{font-size:12px;padding:12px}#bank{font-size:clamp(10px,2.65vw,13px)}#bank div{padding:0 5px}#inspect input{width:112px}#mode{width:106px}#demo{max-width:39%}}

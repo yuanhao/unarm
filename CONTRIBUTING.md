@@ -1,5 +1,7 @@
 # Contributing to UnARM
 
+For a suspected vulnerability, follow [the security reporting instructions](SECURITY.md). For other questions, use the [issue forms](https://github.com/yuanhao/unarm/issues/new/choose). Include only examples you can share.
+
 Build with Zig 0.16.0 and Node 24. Run `npm run build`, `npm test` and `npm run test:cpu`. For CPU changes, run the differential checks with qemu-aarch64 and wasm-opt installed. Include your host CPU, Node version and any skipped checks. Keep upstream SPDX notices intact.
 
 For a new instruction, add a reference test first. Exercise decoded and JIT paths, including a budget ending mid-block, unexpected branch destinations and mapping changes. A translation hint can influence compilation. It cannot authorize execution or waive memory checks.

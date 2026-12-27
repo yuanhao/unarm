@@ -25,6 +25,21 @@ const ui = inline(source('examples/ui.mjs'), "new URL('./worker.mjs', import.met
 assert(!/<\/script/i.test(ui));
 let html = inline(source('index.html'), 'src="examples/ui.mjs">', '>' + ui);
 html = inline(html, '<link rel="stylesheet" href="examples/style.css">', '<style>\n' + source('examples/style.css') + '</style>');
+// Keep the notices readable from file://, even without the source archive.
+const revision = process.env.UNARM_SOURCE_COMMIT;
+if (revision !== undefined) assert.match(revision, /^[a-f0-9]{40}$/);
+const {version} = JSON.parse(source('package.json'));
+const escapeText = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const files = ['NOTICE.md', 'LICENSE', 'LICENSE-MIT', 'docs/licenses/musl.txt', 'docs/licenses/zig.txt'];
+const notes = files.map(name => '<h2>' + name + '</h2><pre>' + escapeText(source(name)) + '</pre>').join('\n');
+const origin = 'https://github.com/yuanhao/unarm';
+const build = revision
+  ? 'Source for this build · <a href="' + origin + '/tree/' + revision + '">' + revision +
+    '</a> · unarm-' + escapeText(version) + '-source.tar.gz'
+  : 'Local build · Keep this file with the source tree used to build it.';
+if (revision) html = html.replaceAll(origin + '/blob/main/', origin + '/blob/' + revision + '/');
+html = inline(html, '<!-- offline-notices -->',
+  '<details id="notices"><summary>Source and license notices</summary><p>' + build + '</p>' + notes + '</details>');
 mkdirSync(new URL('dist/', root), {recursive:true});
 writeFileSync(new URL('dist/unarm.html', root), html);
 console.log('Open dist/unarm.html in a browser with WebAssembly memory64 and table64.');

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Yuanhao Li
 // Optional developer dependency. Run after building the single-file debugger.
 import {strict as assert} from 'node:assert';
+import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
 import {fileURLToPath} from 'node:url';
 
@@ -22,6 +23,21 @@ try {
   const click = async id => { await page.click(id); await ready(); };
   await page.goto(new URL('../dist/unarm.html', import.meta.url).href);
   await ready();
+  assert.equal(await page.title(), 'UnARM · ARM64 debugger');
+  await page.click('#notices summary');
+  const notices = page.locator('#notices pre');
+  const names = ['NOTICE.md', 'LICENSE', 'LICENSE-MIT', 'docs/licenses/musl.txt', 'docs/licenses/zig.txt'];
+  assert.equal(await notices.count(), names.length);
+  for (const [i, name] of names.entries()) {
+    const text = readFileSync(new URL('../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    assert.equal(await notices.nth(i).textContent(), text);
+  }
+  if (process.env.UNARM_SOURCE_COMMIT) {
+    const commit = process.env.UNARM_SOURCE_COMMIT;
+    assert.equal(await page.getAttribute('#notices a', 'href'), 'https://github.com/yuanhao/unarm/tree/' + commit);
+    assert.equal(await page.getAttribute('nav a', 'href'), 'https://github.com/yuanhao/unarm/blob/' + commit + '/docs/debugger.md');
+  }
+  await page.click('#notices summary');
   assert.equal(await page.locator('#code button').count(), 17);
   await click('#code button:nth-child(5)');
   await click('#run');
@@ -32,6 +48,7 @@ try {
   await wait('index', '4');
   await click('#clear');
   const [file] = await Promise.all([page.waitForEvent('download'), click('#save')]);
+  assert.equal(file.suggestedFilename(), 'unarm-4.json');
   await click('#run');
   await wait('status', 'Exit 0');
   assert.equal(await page.textContent('#console'), '54321\n');

@@ -4,7 +4,7 @@
 
 **Run ARM64 code in your browser. Step forward. Rewind a store.**
 
-[Try the debugger](#build-from-source) · [Run a Linux CLI](docs/linux.md) · [Embed the SDK](#embed-the-engine) · [Explore the compiler](docs/engine.md)
+[Try the debugger](#try-the-debugger) · [Run a Linux CLI](docs/linux.md) · [Embed the SDK](#embed-the-engine) · [Release notes](CHANGELOG.md)
 
 </div>
 
@@ -13,6 +13,14 @@ UnARM is an ARM64 CPU emulator and WebAssembly compiler for browsers and Node.js
 [![UnARM paused after STRB writes the character 5 to the stack. The next instruction is SUBS, X1 has advanced and memory at SP starts with 35.](docs/countdown.png)](docs/debugger.md)
 
 *Five instructions in. The first byte at SP is now `35` in hex, the ASCII character `5`. Choose **Back** and watch it return to `00`.*
+
+## Try the debugger
+
+Open `unarm.html` in desktop Chrome or Chromium. The [release files](https://github.com/yuanhao/unarm/releases) are versioned. Look for **0.2.0-rc.3**. If that build is unavailable, [build from source](#build-from-source). The standalone HTML includes the CPU, five example programs and the license notices. It works offline.
+
+1. In **Countdown**, click the first `strb` to set a breakpoint. Choose **Run**.
+2. Choose **Step**. The first byte in **Memory** changes from `00` to `35`, as shown above.
+3. Choose **Back**, then **Clear 1 stop** and **Run**. The console prints `54321` after 33 instructions.
 
 ## Build from source
 
@@ -23,9 +31,7 @@ npm run build
 npm start
 ```
 
-Open [localhost on port 8024](http://127.0.0.1:8024/). In **Countdown**, click the first `strb` to set a breakpoint. Choose **Run**, then **Step** to reach the state above. Choose **Back** to undo the store. Clear the breakpoint and run to the end. You should see `54321` after 33 instructions.
-
-**Offline** · Run `npm run offline` after building, then open `dist/unarm.html` directly. If you have the [private bundle](docs/release.md), open its `unarm.html` without installing any tools.
+Open [localhost on port 8024](http://127.0.0.1:8024/) and [try the walkthrough](#try-the-debugger). To build the offline file, run `npm run offline` after building and open `dist/unarm.html` directly.
 
 ## What can I run?
 
@@ -44,7 +50,7 @@ The standalone runner supports one little-endian AArch64 ELF and a [subset of Li
 
 ## Install the SDK
 
-This is a **private preview**. Use the SDK tarball from the bundle or create it in the checkout.
+Use the **developer preview** tarball for this version or create one in the checkout. The install command below uses a local file. No registry package is required. If you used an earlier build, see [migration notes](CHANGELOG.md#migrating-from-unoarm).
 
 ```sh
 npm run build:release
@@ -85,6 +91,6 @@ The decoded interpreter groups common instructions while code warms up. The [opt
 
 - [Understand the execution tiers](docs/engine.md#choosing-an-execution-tier) and [cross-CPU reuse](docs/multicore-reuse.md).
 - [Compare the CPU with upstream](docs/compare-stock.md) using the same ARM64 programs and instruction counts.
-- [Contribute a change](CONTRIBUTING.md) or [verify a private build](docs/release.md) with QEMU and the offline browser tests.
+- [Contribute a change](CONTRIBUTING.md), [report a security concern](SECURITY.md) or [verify a build](docs/release.md) with QEMU and the offline browser tests.
 
 UnARM derives from **kwemu**, the CPU in [unkernel](https://github.com/pithings/unkernel). It retains the upstream decoder, interpreter, memory model and Wasm runtime. UnARM develops the compiler, execution policies, standalone SDK and replay debugger here. See [provenance](NOTICE.md), [GPL-2.0-or-later](LICENSE) and [retained MIT notices](LICENSE-MIT).

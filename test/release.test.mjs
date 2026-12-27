@@ -17,6 +17,11 @@ test('candidate identity agrees across SDK, debugger, source and install guide',
   assert.ok(text('build.zig.zon').includes('.version = "' + pkg.version + '"'));
   assert.ok(text('index.html').includes('UnARM ' + pkg.version + ' ·'));
   assert.ok(text('README.md').includes('unarm-' + pkg.version + '.tgz'));
+  assert.ok(text('CHANGELOG.md').includes('## ' + pkg.version + ' '));
+  for (const file of ['SECURITY.md','CHANGELOG.md','LICENSE','LICENSE-MIT','NOTICE.md']) {
+    assert.ok(pkg.files.includes(file));
+    assert.ok(text(file).length > 0);
+  }
 });
 
 test('production SDK has no dependencies or install hooks', () => {

@@ -1,6 +1,6 @@
 # Prepare and verify a local UnARM candidate
 
-The candidate is private. The scripts build local files and never push, tag, upload, publish to a registry or change repository settings. The package has `private: true`. Leave previous releases intact and use a new version for a different build.
+The [developer preview](../CHANGELOG.md) uses downloadable files. The scripts only build and verify local files. They leave Git refs, repository visibility and registries unchanged. The SDK keeps `private: true` to prevent registry publishing. You can still install its tarball. Use a new version for a different release.
 
 ## What this candidate supports
 
@@ -31,7 +31,7 @@ For an offline run, point `UNARM_TS_MODULES` to a directory containing `typescri
 
 ## Check a commit
 
-Commit the source changes first. Check out the commit or tag to test. Ensure `git status --porcelain` is empty. The script exports HEAD with `git archive` and builds from that clean snapshot. The SDK and guest examples are rebuilt from source. Ignored build outputs and local environment files stay outside the source archive.
+Commit the source changes first. Check out the commit or tag to test. Ensure `git status --porcelain` is empty. The script exports HEAD with `git archive` and builds from that clean snapshot. The SDK and guest examples are rebuilt from source. Ignored build outputs and local environment files stay outside the source archive. Use the same file creation mask for both builds. For comparison with Linux CI, use a private parent directory and a shell with `umask 022` so npm packs the same file permissions.
 
 ```sh
 # Full checks, with temporary results only
@@ -52,11 +52,13 @@ The first command performs the full check and writes five files only after all c
 | --- | --- |
 | `unarm-<version>-source.tar.gz` | Committed sources, tests, build scripts, documentation, notices and workflow. |
 | `unarm-<version>.tgz` | Installable SDK, CLI, default and selective Wasm engines, six example executables, source and notices. |
-| `unarm.html` | Single-file offline debugger with the default engine and bundled examples. |
+| `unarm.html` | Offline debugger, default engine, examples, source revision and license notices. |
 | `BUILD.json` | Version, commit ID and Node, npm and Zig versions. |
 | `SHA256SUMS` | Digests of the other four files. |
 
 The second command independently rebuilds the package and debugger from the same commit, runs SDK tests and compares the SHA-256 digest of every file, including the checksum list. It rejects missing and extra files. Use the same machine and tool versions. Reproducibility across different platforms or toolchains is unverified. Checksums check equality. They do not authenticate the producer.
+
+Keep all five files from the same build together. For a first-use check, open `unarm.html` offline and follow the [Countdown walkthrough](../README.md#try-the-debugger). Expand **Source and license notices**. The source revision should match `BUILD.json`. A development build created with `npm run offline` identifies itself as local. The release commands add the exact revision automatically.
 
 ## Required checks
 

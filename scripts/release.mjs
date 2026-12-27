@@ -26,7 +26,8 @@ const base = 'unarm-' + version;
 const source = base + '-source.tar.gz', sdk = base + '.tgz';
 const ts = resolve(process.env.UNARM_TS_MODULES || 'node_modules');
 const playwright = resolve(process.env.UNARM_PLAYWRIGHT || 'node_modules/playwright');
-const env = {...process.env, npm_config_offline:'true', PROGRAMS:'8000', SEED:'70091', UNARM_TEST_IR:'0'};
+const env = {...process.env, npm_config_offline:'true', PROGRAMS:'8000', SEED:'70091',
+  UNARM_TEST_IR:'0', UNARM_SOURCE_COMMIT:commit};
 if (mode !== 'verify') {
   for (const file of [join(ts,'typescript/bin/tsc'), join(ts,'@types/node/package.json'),
     join(playwright,'package.json'), env.WASM_OPT])
@@ -86,13 +87,18 @@ function consumers() {
 try {
   const tar = execFileSync('git',['-c','tar.umask=0022','archive','--format=tar','--prefix='+base+'/',commit],
     {maxBuffer:64*1024*1024});
-  writeFileSync(join(work,source), gzipSync(tar,{level:9}));
+  // RFC 1952 byte 9 records the host OS. Match npm's portable gzip output
+  // so identical source trees can also be compared across build hosts.
+  const archive = gzipSync(tar,{level:9});
+  archive[9] = 255;
+  writeFileSync(join(work,source), archive);
   run(work,'tar','-xzf',source);
   if (mode === 'verify') npm('run','build:release');
   else await regressions();
   npm('pack','--loglevel','error','--pack-destination',work);
   const files = text('tar','-tzf',join(work,sdk)).split('\n');
-  for (const name of ['LICENSE','LICENSE-MIT','NOTICE.md','docs/licenses/zig.txt','docs/licenses/musl.txt',
+  for (const name of ['LICENSE','LICENSE-MIT','NOTICE.md','SECURITY.md','CHANGELOG.md',
+    'docs/licenses/zig.txt','docs/licenses/musl.txt',
     'src/a64/compiler/proven.zig','src/a64/compiler/region_inputs.zig',
     'src/a64/compiler/baseline.zig','src/a64/compiler/adaptive.zig','examples/cache-storage.mjs','lib/code-cache.mjs','build.zig','examples/run.mjs','lib/index.d.mts','lib/debugger.d.mts'])
     assert.ok(files.includes('package/' + name), 'Missing package entry ' + name);
