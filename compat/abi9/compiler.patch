@@ -39,11 +39,10 @@
      o.addOption(u64, "a64_fuzz_seed", a64_fuzz_seed);
 --- a/src/a64/jit/emit.zig
 +++ b/src/a64/jit/emit.zig
-@@ -181,6 +181,16 @@
-         .none => if (gen.decode(o.aux())) |f| gen.usage(f) else if (atomic.decode(o.aux())) |a| atomic.usage(a) else if (xzrLoad(o)) |l| mem.usage(l) else if (vec.decode(o.aux())) |v| vec.usage(v) else if (crc.decode(o.aux())) |x| crc.usage(x) else .{},
+@@ -182,6 +182,16 @@
      };
  }
-+
+
 +pub fn prepareRegisters(e: *Emit) void {
 +    vec.flush(e);
 +    if (e.x.stale) {
@@ -53,9 +52,28 @@
 +}
 +
 +pub const emitSlice = @import("../compiler/abi9.zig").emitSlice;
-
++
  pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
      const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
+     const fast = if (family(o.h) == .none) gen.decode(o.aux()) else null;
+@@ -232,7 +242,7 @@
+ fn generic(e: *Emit, o: Op, at: At) void {
+     std.debug.assert(!e.x.vec.seg.on); // (`vec.segClass`: a segment runs no op that cannot be run again)
+     if (alwaysTraps(o.aux())) return e.handBack(at.k, at.pc);
+-    const u = e.use.?.*;
++    const u = e.emission.?.use.?.*;
+     if (!e.x.stale) spill(e, u);
+     e.get(jc.l_x);
+     e.get(jc.l_cpu);
+@@ -285,7 +295,7 @@
+
+ /// Load every register local of the module again (after `generic`).
+ fn reload(e: *Emit) void {
+-    const u = e.use.?.*;
++    const u = e.emission.?.use.?.*;
+     loadRegs(e, u, .{});
+ }
+
 @@ -296,6 +306,7 @@
  pub const l_va = cm.l_va;
  pub const l_e = cm.l_e;
@@ -111,6 +129,17 @@
      }
  }
  test "a64 jit bits: udiv" {
+--- a/src/a64/jit/branch.zig
++++ b/src/a64/jit/branch.zig
+@@ -214,7 +214,7 @@
+                 // The instruction before it may have left SP misaligned:
+                 // no compiled code runs then (tier.zig, SP alignment).
+                 std.debug.assert(at.k < jc.code_done); // (`decode`)
+-                const u = e.use.?.*;
++                const u = e.emission.?.use.?.*;
+                 if ((u.read | u.write) >> ops.sp & 1 != 0) cm.get(e, ops.sp) else {
+                     e.get(jc.l_x);
+                     e.addr();
 --- a/src/emu/jitcore.zig
 +++ b/src/emu/jitcore.zig
 @@ -64,6 +64,8 @@
@@ -122,7 +151,7 @@
  const kwemu = @import("kwemu.zig");
  const core = @import("../cpu/core.zig");
  const Cpu = kwemu.Cpu;
-@@ -1684,10 +1686,26 @@
+@@ -1684,6 +1686,26 @@
      return struct {
          const Op = I.Op;
          const Use = I.Use;
@@ -136,20 +165,32 @@
 +                std.debug.assert(packed_end > l_jl + 1 and packed_end <= 128);
 +            }
 +        };
++
++        // A test build can use every byte of the 8 KiB emitter.
++        // Keep the existing single pointer for the module's register
++        // usage and store both the map and forwarding state alongside
++        // it in the module owner's stack frame.
++        const Emission = struct {
++            use: ?*const Use = null,
++            map: LocalMap = .{},
++            set_end: usize = 0,
++        };
 
          pub const Emit = struct {
              buf: *[buf_size]u8,
-             pos: usize = 0,
-+            // After a local.set of a one-byte local, remember the exact
-+            // byte boundary. Arbitrary intervening instructions invalidate it.
-+            set_end: usize = 0,
-+            // Keep the 8 KiB ABI 9 emitter allocation unchanged. The owner
-+            // of this emission supplies a temporary map for its duration.
-+            local_map: ?*LocalMap = null,
-             ok: bool = true,
-             mem32: bool,
-             /// The kernel's memory is shared (cap_shared): the import says so.
-@@ -1745,6 +1763,31 @@
+@@ -1697,9 +1719,8 @@
+             /// The engine compiles SIMD (cap_simd).
+             simd: bool = false,
+             wide_mul: bool = false,
+-            /// The module's register usage (what its prologue loads), from
+-            /// before the prologue on.
+-            use: ?*const Use = null,
++            /// Null in isolated encoder tests without a module owner.
++            emission: ?*Emission = null,
+             /// Open blocks/loops/ifs; the exit block is the outermost.
+             nest: u32 = 0,
+             /// Highest local index the code got, set or teed so far (an ISA
+@@ -1745,6 +1766,33 @@
                  };
              }
 
@@ -157,9 +198,11 @@
 +            /// function and starts allocating again at the first i64 local.
 +            pub fn startLocals(e: *Emit) void {
 +                if (packed_end == 0) return;
-+                if (e.local_map) |map| map.* = .{ .slots = @splat(0), .next = l_jl + 1 };
++                if (e.emission) |ctx| {
++                    ctx.map = .{ .slots = @splat(0), .next = l_jl + 1 };
++                    ctx.set_end = 0;
++                }
 +                e.top = 0;
-+                e.set_end = 0;
 +            }
 +
 +            // Map all three local instructions at the encoding boundary.
@@ -168,7 +211,7 @@
 +            inline fn physical(e: *Emit, slot: u32) u32 {
 +                if (packed_end == 0) return slot;
 +                if (slot <= l_jl or slot >= packed_end) return slot;
-+                const map = e.local_map orelse return slot;
++                const map = &(e.emission orelse return slot).map;
 +                const id = &map.slots[slot];
 +                if (id.* == 0) {
 +                    std.debug.assert(map.next < packed_end);
@@ -181,7 +224,7 @@
              pub fn op(e: *Emit, b: u8) void {
                  if (e.pos < buf_size) {
                      e.buf[e.pos] = b;
-@@ -1752,7 +1795,12 @@
+@@ -1752,7 +1800,12 @@
                  } else e.ok = false;
              }
              pub fn ops(e: *Emit, bs: []const u8) void {
@@ -195,7 +238,7 @@
              }
              pub fn uleb(e: *Emit, v0: u64) void {
                  var v = v0;
-@@ -1802,8 +1850,12 @@
+@@ -1802,8 +1855,12 @@
                  return @alignCast(@fieldParentPtr("priv", priv));
              }
              pub fn k64(e: *Emit, v: u64) void {
@@ -210,7 +253,7 @@
              }
              /// A SIMD instruction (prefix 0xfd, opcode as a u32 LEB).
              pub fn vop(e: *Emit, code: u32) void {
-@@ -1816,23 +1868,43 @@
+@@ -1816,23 +1873,43 @@
                  e.op(lane);
              }
              pub fn k32(e: *Emit, v: i32) void {
@@ -237,9 +280,9 @@
 +                const l = e.physical(slot);
 +                // local.set n / local.get n is exactly local.tee n. Only
 +                // rewrite a known instruction start, never scan immediates.
-+                if (forward_locals and e.ok and e.pos >= 2 and e.pos == e.set_end and e.buf[e.pos - 1] == l) {
++                if (forward_locals and e.emission != null and e.ok and e.pos >= 2 and e.pos == e.emission.?.set_end and e.buf[e.pos - 1] == l) {
 +                    e.buf[e.pos - 2] = W.local_tee;
-+                    e.set_end = 0;
++                    e.emission.?.set_end = 0;
 +                    return;
 +                }
                  if (l > e.top) e.top = l;
@@ -257,7 +300,7 @@
 -            }
 -            pub fn tee(e: *Emit, l: u32) void {
 +                e.immediate(W.local_set, l);
-+                if (forward_locals and l < 128) e.set_end = e.pos;
++                if (forward_locals and e.emission != null and l < 128) e.emission.?.set_end = e.pos;
 +            }
 +            pub fn tee(e: *Emit, slot: u32) void {
 +                const l = e.physical(slot);
@@ -268,7 +311,7 @@
              }
              pub fn kf(e: *Emit, v: f64) void {
                  e.op(W.f64_const);
-@@ -1863,9 +1935,12 @@
+@@ -1863,9 +1940,12 @@
                  if (e.mem32) e.op(W.i32_wrap);
              }
              pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
@@ -284,17 +327,35 @@
              }
              /// Push *irqp (the CPU's word of pending interrupts). With a shared
              /// memory another CPU sets it (an IPI: a TLB shootdown waits for the
-@@ -3094,6 +3169,9 @@
+@@ -2260,7 +2340,7 @@
+                 e.statCx(Cx.v2_xfer);
+                 e.site = 2;
+                 I.sync(e);
+-                I.epilogue(e, e.use.?.*);
++                I.epilogue(e, e.emission.?.use.?.*);
+                 // The member t's function names if its checked entry stops.
+                 e.curV2(rg);
+                 if (!e.tail) {
+@@ -3094,6 +3174,9 @@
              const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
              const e = newEmit(cpu, rg);
-+            var locals: LocalMap = .{};
-+            e.local_map = &locals;
-+            defer e.local_map = null;
++            var ctx: Emission = .{};
++            e.emission = &ctx;
++            defer e.emission = null;
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, b, rg);
              if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
              // b's per-member state (a region's members set their own).
-@@ -3167,11 +3245,7 @@
+@@ -3154,7 +3237,7 @@
+             e.op(W.@"return");
+             e.close();
+
+-            e.use = &use;
++            ctx.use = &use;
+             I.prologue(e, use);
+             e.open(W.block, W.void_t); // exit
+             if (rg) |r| {
+@@ -3167,11 +3250,7 @@
                      e.open(W.loop, W.void_t);
                      if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
                  }
@@ -307,17 +368,26 @@
                  if (!full) e.handBack(u, pc);
                  if (self_loop) e.close();
              }
-@@ -3265,6 +3339,9 @@
+@@ -3265,6 +3344,9 @@
              if (nc == 1) return null;
 
              const e = newEmit(cpu, rg);
-+            var locals: LocalMap = .{};
-+            e.local_map = &locals;
-+            defer e.local_map = null;
++            var ctx: Emission = .{};
++            e.emission = &ctx;
++            defer e.emission = null;
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, rg.block(0), rg);
              e.v2 = true;
 
-@@ -3680,11 +3757,7 @@
+@@ -3412,7 +3494,7 @@
+                 e.k64(max_jl);
+                 e.op(W.i64_and);
+                 e.set(l_jl);
+-                e.use = &use;
++                ctx.use = &use;
+                 I.prologue(e, use);
+                 e.open(W.block, W.void_t); // exit
+                 emitMembersOf(e, cpu, rg, list[0..k]);
+@@ -3680,11 +3762,7 @@
              e.open(W.loop, W.void_t);
              rg.self = e.nest;
              if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);

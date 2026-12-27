@@ -322,6 +322,9 @@ test "a64 jit optimizing compiler: two versions at one PC reuse distinct cells a
     var m = try Machine.init(t.allocator);
     defer m.deinit();
     const cpu = m.cpu;
+    // The host capabilities are part of the template key. Exercise
+    // deferral with the same non-eager host throughout the test.
+    cpu.priv.jit.caps &= ~jc.cap_eager;
     const block = Block{ .pc = 0x26000, .end_pc = 0x26004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .mask = 1 };
     const op = &cpu.opArena(a64.Op)[0];
     op.* = @import("../ops.zig").decode(0x91000400, block.pc).op();
@@ -372,7 +375,6 @@ test "a64 jit optimizing compiler: two versions at one PC reuse distinct cells a
         try t.expectEqual(imm, cpu.priv.jit.buf[0]);
     }
     const token = claimToken(mixed);
-    cpu.priv.jit.caps &= ~jc.cap_eager;
     {
         try t.expectEqual(Cell.Claim.acquired, alternate.acquire(token, false));
         defer alternate.release();
