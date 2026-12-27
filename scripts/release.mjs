@@ -43,6 +43,7 @@ const npm = (...args) => run(tree, 'npm', ...args);
 
 async function regressions() {
   npm('run','test:default');
+  npm('run','test:compiler','--','-Dkwemu-atomics=true');
   npm('run','test:selective');
   npm('run','test:tiers');
   npm('run','test:compiler','--','-Dunarm-region-reuse=false','-Dunarm-full-pairs=true');

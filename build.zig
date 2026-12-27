@@ -57,7 +57,6 @@ pub fn build(b: *std.Build) void {
     const selective = b.option(bool, "unarm-selective", "Use the broader heuristic IR policy");
     const ir = b.option(bool, "unarm-ir", "Force full IR (true) or the build 422 integer optimizer (false)");
     const proven_ir = optimize_a64 and !compact_a64 and ir == null and selective == null;
-    const region_reuse = (b.option(bool, "unarm-region-reuse", "Reuse loop inputs and checked addresses across ARM64 blocks") orelse true) and proven_ir;
     const selective_ir = selective orelse false;
     const unarm_ir = ir orelse (proven_ir or selective_ir);
     if (selective_ir and !unarm_ir) @panic("selective compilation requires the IR compiler");
@@ -90,6 +89,9 @@ pub fn build(b: *std.Build) void {
     // load-exclusive read, and barriers full barriers, for an SMP kernel's
     // CPUs on one memory.
     const atomics = b.option(bool, "kwemu-atomics", "kwemu: build the wasm64 objects with the atomics feature, for a shared-memory kernel (default: false)") orelse false;
+    // Shared-memory Linux workloads pay for extra prologue loads and address
+    // guards even on short paths. Keep reuse available as an explicit opt-in.
+    const region_reuse = (b.option(bool, "unarm-region-reuse", "Reuse loop inputs and checked addresses across ARM64 blocks (default: off with kwemu-atomics, on otherwise)") orelse !atomics) and proven_ir;
     // kw_run = the A64 reference loop (src/a64/run.zig runRef) instead of
     // the decoded-op tier: the oracle, for comparisons in the kernel.
     const a64_ref = b.option(bool, "kwemu-a64-ref", "kwemu: kw_run runs the A64 reference interpreter instead of the decoded-op tier (default: false)") orelse false;

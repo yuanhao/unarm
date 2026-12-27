@@ -2904,3 +2904,81 @@ test "a64 tier: decoded dispatch budget can split an overlap without hiding a br
     plan.expand(&seq);
     try t.expectEqualSlices(u8, std.mem.asBytes(&original), std.mem.asBytes(&seq));
 }
+
+test "a64 tier: decoded overlapping flag, load and loop pairs preserve budgets and faults" {
+    if (!options.pairs or options.a64_ref) return error.SkipZigTest;
+    const plan = @import("plan.zig");
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    const data = 0x40000;
+    const unmapped = data + 4096;
+    for ([_]*Machine{ &m, &ref }) |cur| {
+        cur.mapData(data, 1);
+        std.mem.writeInt(u64, cur.at(data)[0..8], 0x8000_0000_0000_0001, .little);
+        cur.at(data + 8)[0] = 2;
+    }
+    for ([_]bool{ false, true }) |reg| {
+        const pc: u64 = if (reg) 0x11000 else 0x10000;
+        const code = [_]u32{
+            0xd340_1c04, // ubfx x4, x0, #0, #8
+            A.subsi(4, 4, 1),
+            0xfa5f_0080, // ccmp x4, xzr, #0, eq
+            A.bcond(0, 3), // skip the doubleword load and add
+            A.ldrx(5, 1, 0),
+            0x8b05_00a5, // add x5, x5, x5
+            0x3940_0046, // ldrb w6, [x2]
+            A.subsi(6, 6, 1),
+            if (reg) 0xeb06_00e7 else A.subsi(7, 7, 1), // subs x7, x7, x6 or #1
+            A.bcond(1, -9), // taken once, then fall through
+            A.svc,
+        };
+        for ([_]*Machine{ &m, &ref }) |cur| cur.code(pc, &code);
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        const slots = m.cpu.opArena(ops.Op)[m.cpu.opIndex(b.op)..][0..b.n];
+        const kinds = [_]ops.H{ .ubfm, .adds_i, .ccmp, .bcond_x, .ldr64_i, .add_rr, .ldr8_i, .adds_i, if (reg) .adds_rr else .adds_i, .bcond };
+        try t.expect(slots.len >= kinds.len);
+        for ([_]usize{ 0, 1, 4, 6, 8 }) |i| {
+            // These pairs are specific to shared memory and the full plan.
+            try t.expectEqual(c.smp or options.full_pairs, @intFromEnum(slots[i].h) >= plan.kinds);
+            try t.expectEqual(kinds[i], plan.canonical(slots[i].h));
+            try t.expectEqual(kinds[i + 1], plan.canonical(slots[i + 1].h));
+        }
+        // Enter at SUBS and LDR too, so both can lead their own pair.
+        const Case = struct { start: u64 = 0, input: u64 = 0x102, x1: u64 = data, x2: u64 = data + 8 };
+        for ([_]Case{
+            .{},
+            .{ .input = 0x101, .x1 = unmapped }, // skipped load must not fault
+            .{ .start = 1 },
+            .{ .start = 1, .input = 0x101, .x2 = unmapped },
+            .{ .start = 4 },
+            .{ .start = 4, .x1 = unmapped },
+            .{ .x1 = unmapped }, // fault in second half of B.cond/LDR
+            .{ .x2 = unmapped },
+        }) |case| {
+            for (0..22) |budget| {
+                for ([_]*Machine{ &m, &ref }) |cur| {
+                    cur.regs = .{};
+                    cur.regs.pc = pc + 4 * case.start;
+                    cur.regs.x[0] = case.input;
+                    cur.regs.x[1] = case.x1;
+                    cur.regs.x[2] = case.x2;
+                    cur.regs.x[4] = if (case.start == 1) case.input & 255 else 0xcafe;
+                    cur.regs.x[5] = 0xbeef;
+                    cur.regs.x[6] = std.math.maxInt(u64);
+                    cur.regs.x[7] = 2;
+                    cur.regs.nzcv = 0xb000_0000;
+                    cur.cpu.icount = 19;
+                }
+                const expected = ref.runRef(budget);
+                try t.expectEqual(expected, m.run(budget));
+                if (expected == mach.EV_FAULT) try t.expectEqual(ref.cpu.ev.addr, m.cpu.ev.addr);
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqual(ref.cpu.budget, m.cpu.budget);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+            }
+        }
+    }
+}

@@ -18,6 +18,7 @@ Build 422 (tag `build-422`) is the control for the ABI 7 engine. Keep a separate
 npm run build
 npm test
 npm run test:compiler -- -Dkwemu-learn-exit=true
+npm run test:compiler -- -Dkwemu-atomics=true
 npm run test:compiler -- -Dunarm-compact=true
 npm run test:cpu
 npm run build:release
@@ -83,7 +84,7 @@ When adding an instruction or emitter optimization, account for every new code g
 
 ## Linux application runner
 
-Use [the paired comparator](docs/linux-regression.md) to alternate kernels and workload order. For example, `npm run bench:linux -- host/js/node.ts image.erofs control.pack candidate.pack --cycles 2` collects eight pairs from each suite. Inspect the first and later Vim and shell batches separately.
+Use [the paired comparator](docs/linux-regression.md) to alternate kernels and workload order. For example, `npm run bench:linux -- host/js/node.ts image.erofs control.pack candidate.pack --cycles 2` collects eight pairs from each suite. Inspect the first and later Vim and shell batches separately. Use `--git-python --cycles 2` for eight additional pairs of Git and Python workloads.
 
 Run the application suite in a disposable four-CPU guest with a trusted unkernel Node host, compatible SMP kernel pack and matching distro image. It uses Bash, coreutils, awk, grep, Vim, SQLite, gzip, Git, Python 3 and ImageMagick. The image checksum is tied to the reference distro. A mismatch fails the run. A successful invocation prints JSON after verifying all seven outputs and the final compiler counters.
 
