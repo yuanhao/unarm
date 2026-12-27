@@ -8,7 +8,59 @@ pub const limit = 12;
 pub const zr = 32; // 31 is SP, never an alias for XZR.
 pub const full = ~@as(u64, 0);
 pub const word = 0xffff_ffff;
-pub const Kind = enum { literal, copy, insert, add, sub, mul, band, bor, bxor, ubfm, sbfm, select };
+pub const logical_flags: u16 = (1 << 0) | (1 << 4) | (1 << 8);
+pub const Kind = enum {
+    literal,
+    copy,
+    insert,
+    add,
+    sub,
+    mul,
+    band,
+    bor,
+    bxor,
+    ubfm,
+    sbfm,
+    select,
+    bfm,
+    extr,
+    lsl,
+    lsr,
+    asr,
+    ror,
+    madd,
+    msub,
+    smaddl,
+    smsubl,
+    umaddl,
+    umsubl,
+
+    pub fn shift(k: Kind) bool {
+        return switch (k) {
+            .lsl, .lsr, .asr, .ror => true,
+            else => false,
+        };
+    }
+
+    pub fn product(k: Kind) bool {
+        return switch (k) {
+            .madd, .msub, .smaddl, .smsubl, .umaddl, .umsubl => true,
+            else => false,
+        };
+    }
+
+    pub fn subtract(k: Kind) bool {
+        return k == .msub or k == .smsubl or k == .umsubl;
+    }
+
+    pub fn signedLong(k: Kind) bool {
+        return k == .smaddl or k == .smsubl;
+    }
+
+    pub fn unsignedLong(k: Kind) bool {
+        return k == .umaddl or k == .umsubl;
+    }
+};
 pub const Flags = enum { none, dynamic, known };
 
 pub fn bit(r: u8) u32 {
@@ -25,10 +77,14 @@ pub const Value = struct {
     lhs: u8 = zr,
     // XZR also denotes the zero immediate in binary operations.
     rhs: u8 = zr,
+    // Three-source products are lhs +/- rhs * factor. Keep the
+    // accumulator first so it can arrive on the Wasm operand stack.
+    factor: u8 = zr,
     kind: Kind,
     narrow: bool = false,
     left_version: u8 = 0,
     right_version: u8 = 0,
+    factor_version: u8 = 0,
     keep: bool = false,
     flags: Flags = .none,
     nzcv: u4 = 0,
@@ -51,9 +107,24 @@ pub const Value = struct {
         return @as(u64, v.half) << v.pre;
     }
     pub fn reads(v: Value) u32 {
-        return bit(v.lhs) | bit(v.rhs);
+        return bit(v.lhs) | bit(v.rhs) | bit(v.factor);
     }
-    pub fn eval(v: Value, l: u64, r: u64) u64 {
+    pub fn field(v: Value) u64 {
+        return ((full << v.pre) >> v.right) << v.post;
+    }
+    pub fn amount(v: Value, count: u64) u6 {
+        return @truncate(if (v.narrow) count & 31 else count);
+    }
+    // EXTR is decoded only for a nonzero offset smaller than the width.
+    pub fn highShift(v: Value) u6 {
+        return v.amount(0 -% @as(u64, v.right));
+    }
+    pub fn extend(k: Kind, x: u64) u64 {
+        if (k.signedLong()) return @bitCast(@as(i64, @as(i32, @bitCast(@as(u32, @truncate(x))))));
+        if (k.unsignedLong()) return x & word;
+        return x;
+    }
+    pub fn eval(v: Value, l: u64, r: u64, factor: u64) u64 {
         return (switch (v.kind) {
             .literal => v.imm,
             .copy => l,
@@ -61,11 +132,24 @@ pub const Value = struct {
             .add => l +% r,
             .sub => l -% r,
             .mul => l *% r,
+            .madd, .msub, .smaddl, .smsubl, .umaddl, .umsubl => blk: {
+                const p = extend(v.kind, r) *% extend(v.kind, factor);
+                break :blk if (v.kind.subtract()) l -% p else l +% p;
+            },
             .band => l & r,
             .bor => l | r,
             .bxor => l ^ r,
             .ubfm => ((l << v.pre) >> v.right) << v.post,
             .sbfm => @as(u64, @bitCast(@as(i64, @bitCast(l << v.pre)) >> v.right)) << v.post,
+            .bfm => (l & ~v.field()) | (((r << v.pre) >> v.right) << v.post),
+            .extr => (l << v.highShift()) | ((r & v.mask()) >> v.right),
+            .lsl => l << v.amount(r),
+            .lsr => (l & v.mask()) >> v.amount(r),
+            .asr => blk: {
+                const x = if (v.narrow) extend(.smaddl, l) else l;
+                break :blk @as(u64, @bitCast(@as(i64, @bitCast(x)) >> v.amount(r)));
+            },
+            .ror => ((l & v.mask()) >> v.amount(r)) | (l << v.amount(0 -% r)),
             .select => unreachable, // resolved by the flag dataflow pass
         }) & v.mask();
     }

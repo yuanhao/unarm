@@ -5,11 +5,14 @@
 const ir = @import("ir.zig");
 const Value = ir.Value;
 const zr = ir.zr;
+const bits = @import("known_bits.zig");
 
 const Facts = struct {
     // Version zero denotes an input, n denotes the result of slot n-1.
     version: [zr + 1]u8 = @splat(0),
-    nzcv: ?u4 = null,
+    // Bit n denotes a possible NZCV value n. A logical test always
+    // clears C and V and cannot set N and Z at the same time.
+    possible: u16 = 0xffff,
 
     fn constant(f: *const Facts, code: []const Value, r: u8) ?u64 {
         if (r == zr) return 0;
@@ -21,7 +24,7 @@ const Facts = struct {
 
     fn direction(f: *const Facts, code: []const Value, guard: ir.Guard) ?bool {
         return switch (guard) {
-            .condition => |mask| if (mask == 0xffff) true else if (mask == 0) false else ir.holds(mask, f.nzcv orelse return null),
+            .condition => |mask| if (mask & f.possible == 0) false else if (mask & f.possible == f.possible) true else null,
             .zero => |z| blk: {
                 const x = f.constant(code, z.reg) orelse return null;
                 const m: u64 = if (z.narrow) ir.word else ir.full;
@@ -51,8 +54,9 @@ const Facts = struct {
         if (v.kind == .literal or v.kind == .select) return v;
         const left = f.constant(code, v.lhs);
         const right = if (v.rhs == zr) v.imm else f.constant(code, v.rhs);
-        if (left != null and right != null) {
-            const result = v.eval(left.?, right.?);
+        const factor = f.constant(code, v.factor);
+        if (left != null and right != null and factor != null) {
+            const result = v.eval(left.?, right.?, factor.?);
             var folded = Value.literal(v.dst, result);
             if (v.flags == .dynamic) {
                 folded.flags = .known;
@@ -72,7 +76,38 @@ const Facts = struct {
         // A live dynamic producer is emitted by the lazy-flag backend.
         // Keep both original sources live and in their physical locals.
         if (v.flags == .dynamic or v.kind == .insert or v.kind == .copy) return v;
-        if (v.kind != .ubfm and v.kind != .sbfm) {
+        if (v.kind.product()) {
+            // MADD Xd,Xn,Xm,Xa has three independent input versions.
+            // W multiplicands of a long product ignore their high halves.
+            const m: u64 = if (v.kind.signedLong() or v.kind.unsignedLong()) ir.word else v.mask();
+            if ((right != null and right.? & m == 0) or (factor != null and factor.? & m == 0)) {
+                if (left) |x| return Value.literal(v.dst, x & v.mask());
+                return .{ .kind = .copy, .dst = v.dst, .lhs = v.lhs, .narrow = v.narrow };
+            }
+            if (right != null and factor != null) {
+                const delta = v.eval(0, right.?, factor.?);
+                v = .{ .kind = .add, .dst = v.dst, .lhs = v.lhs, .narrow = v.narrow, .imm = delta };
+            }
+        } else if (v.kind.shift()) {
+            if (left != null and left.? & v.mask() == 0) return Value.literal(v.dst, 0);
+            if (right) |count| {
+                v.rhs = zr;
+                v.imm = v.amount(count);
+                if (v.imm == 0) v.kind = .copy;
+            }
+        } else if (v.kind == .bfm) {
+            // A BFI into a cleared field no longer reads its destination.
+            if (left != null and left.? & v.mask() & ~v.field() == 0) {
+                v.kind = .ubfm;
+                v.lhs = v.rhs;
+                v.rhs = zr;
+            } else if (right) |source| {
+                const x = v.eval(0, source, 0);
+                if (x == 0 or x == v.field()) {
+                    v = .{ .kind = if (x == 0) .band else .bor, .dst = v.dst, .lhs = v.lhs, .imm = if (x == 0) ~v.field() else x, .narrow = v.narrow };
+                }
+            }
+        } else if (v.kind != .ubfm and v.kind != .sbfm and v.kind != .extr) {
             if (right != null and (v.rhs == zr or !compact or right.? +% 64 < 128)) {
                 v.rhs = zr;
                 v.imm = right.? & v.mask();
@@ -90,6 +125,10 @@ const Facts = struct {
                     else => 0,
                 };
                 if (v.imm == identity) v.kind = .copy;
+                if (v.kind == .mul and v.imm & (v.imm - 1) == 0) {
+                    v.kind = .lsl;
+                    v.imm = @ctz(v.imm);
+                }
                 if (v.kind == .band and v.imm <= ir.word) v.narrow = false;
             } else if (v.lhs == v.rhs) {
                 if (v.kind == .bxor) return Value.literal(v.dst, 0);
@@ -102,8 +141,10 @@ const Facts = struct {
         if (v.kind == .copy) return v;
         v.left_version = f.version[v.lhs];
         v.right_version = f.version[v.rhs];
+        v.factor_version = f.version[v.factor];
         for (code, 0..) |p, j| {
             if (p.kind == v.kind and p.lhs == v.lhs and p.rhs == v.rhs and
+                p.factor == v.factor and p.factor_version == v.factor_version and
                 p.left_version == v.left_version and p.right_version == v.right_version and
                 p.imm == v.imm and p.narrow == v.narrow and p.pre == v.pre and p.right == v.right and p.post == v.post and
                 p.flags == .none and f.version[p.dst] == j + 1)
@@ -138,12 +179,15 @@ pub fn run(block: *ir.Block, compact: bool) void {
         slot.* = v;
         if (v.dst != zr) facts.version[v.dst] = @intCast(i + 1);
         switch (v.flags) {
-            .dynamic => facts.nzcv = null,
-            .known => facts.nzcv = v.nzcv,
+            .dynamic => facts.possible = if (v.kind == .band) ir.logical_flags else 0xffff,
+            .known => facts.possible = @as(u16, 1) << v.nzcv,
             .none => {},
         }
     }
-    if (block.guard) |guard| block.taken = facts.direction(code, guard);
+    if (block.guard) |guard| {
+        block.taken = facts.direction(code, guard);
+        if (block.taken == null and guard != .condition) block.taken = bits.prove(code, guard);
+    }
     // Every architectural output is observable on both outgoing edges.
     // Once selects have folded an earlier flag write may also be dead.
     markFlags(code);

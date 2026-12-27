@@ -61,7 +61,48 @@ fn value(o: O.Op) ?Value {
             .right = @intCast(o.e),
             .post = @intCast(o.f),
         },
-        .madd => if (o.d == ir.zr and o.e == 0) .{ .dst = o.a, .lhs = o.b, .rhs = o.c, .kind = .mul, .narrow = o.f != 0 } else null,
+        .bfm => .{
+            .dst = o.a,
+            .lhs = o.a, // the untouched bits of the old destination
+            .rhs = o.b,
+            .kind = .bfm,
+            .narrow = o.g != 0,
+            .pre = @intCast(o.d),
+            .right = @intCast(o.e),
+            .post = @intCast(o.f),
+        },
+        .extr => if (o.b == o.c)
+            .{ .dst = o.a, .lhs = o.b, .kind = .ror, .imm = o.d, .narrow = o.e != 0 }
+        else
+            .{ .dst = o.a, .lhs = o.b, .rhs = o.c, .kind = .extr, .right = @intCast(o.d), .narrow = o.e != 0 },
+        .lslv, .lsrv, .asrv, .rorv => .{
+            .dst = o.a,
+            .lhs = o.b,
+            .rhs = o.c,
+            .kind = switch (o.h) {
+                .lslv => .lsl,
+                .lsrv => .lsr,
+                .asrv => .asr,
+                else => .ror,
+            },
+            .narrow = o.d != 0,
+        },
+        .madd, .maddl => if (o.h == .madd and o.d == ir.zr and o.e == 0)
+            .{ .dst = o.a, .lhs = o.b, .rhs = o.c, .kind = .mul, .narrow = o.f != 0 }
+        else
+            .{
+                .dst = o.a,
+                .lhs = o.d,
+                .rhs = o.b,
+                .factor = o.c,
+                .kind = if (o.h == .madd)
+                    (if (o.e == 0) .madd else .msub)
+                else if (o.f != 0)
+                    (if (o.e == 0) .smaddl else .smsubl)
+                else
+                    (if (o.e == 0) .umaddl else .umsubl),
+                .narrow = o.h == .madd and o.f != 0,
+            },
         .csel => .{
             .dst = o.a,
             .lhs = o.b,

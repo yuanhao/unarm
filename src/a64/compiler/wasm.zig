@@ -35,14 +35,64 @@ fn shift(e: *Emit, opcode: u8, amount: u6) void {
 
 fn emitValue(e: *Emit, v: ir.Value, forwarded: bool) void {
     if (v.kind == .literal) return e.k64(v.imm);
-    if (!forwarded) cm.get(e, v.lhs);
+    // SMULL and UMULL have a zero addend. A zero minuend for MNEG
+    // must still be below the product when the subtraction executes.
+    const omit_zero = v.kind.product() and v.lhs == ir.zr and !v.kind.subtract();
+    if (!forwarded and !omit_zero) cm.get(e, v.lhs);
     switch (v.kind) {
         .literal => unreachable,
         .copy => {},
-        .ubfm, .sbfm => {
+        .bfm, .ubfm, .sbfm => {
+            if (v.kind == .bfm) {
+                e.k64(~v.field());
+                e.op(W.i64_and);
+                cm.get(e, v.rhs);
+            }
             shift(e, W.i64_shl, v.pre);
-            shift(e, if (v.kind == .ubfm) W.i64_shr_u else W.i64_shr_s, v.right);
+            shift(e, if (v.kind == .sbfm) W.i64_shr_s else W.i64_shr_u, v.right);
             shift(e, W.i64_shl, v.post);
+            if (v.kind == .bfm) e.op(W.i64_or);
+        },
+        .extr => {
+            shift(e, W.i64_shl, v.highShift());
+            cm.get(e, v.rhs);
+            // W-form EXTR must discard the high half before shifting.
+            if (v.narrow) {
+                e.op(W.i32_wrap);
+                e.op(W.i64_ext_u);
+            }
+            shift(e, W.i64_shr_u, v.right);
+            e.op(W.i64_or);
+        },
+        .lsl, .lsr, .asr, .ror => {
+            // Wasm shifts mask the count to the lane width, as A64 does.
+            if (v.narrow) e.op(W.i32_wrap);
+            if (v.rhs == ir.zr) {
+                if (v.narrow) e.k32(@intCast(v.imm)) else e.k64(v.imm);
+            } else {
+                cm.get(e, v.rhs);
+                if (v.narrow) e.op(W.i32_wrap);
+            }
+            e.op(switch (v.kind) {
+                .lsl => if (v.narrow) W.i32_shl else W.i64_shl,
+                .lsr => if (v.narrow) W.i32_shr_u else W.i64_shr_u,
+                .asr => if (v.narrow) W.i32_shr_s else W.i64_shr_s,
+                .ror => if (v.narrow) W.i32_rotr else W.i64_rotr,
+                else => unreachable,
+            });
+            if (v.narrow) e.op(W.i64_ext_u);
+            return;
+        },
+        .madd, .msub, .smaddl, .smsubl, .umaddl, .umsubl => {
+            for ([_]u8{ v.rhs, v.factor }) |src| {
+                cm.get(e, src);
+                if (v.kind.signedLong() or v.kind.unsignedLong()) {
+                    e.op(W.i32_wrap);
+                    e.op(if (v.kind.signedLong()) W.i64_ext_s else W.i64_ext_u);
+                }
+            }
+            e.op(W.i64_mul);
+            if (!omit_zero) e.op(if (v.kind.subtract()) W.i64_sub else W.i64_add);
         },
         .select => {
             cm.get(e, v.rhs);
@@ -133,7 +183,7 @@ pub fn emit(e: *Emit, block: *const ir.Block, original: []const jit.Op, start: j
         if (i + 1 < code.len) {
             const next = code[i + 1];
             if (next.keep and next.flags != .dynamic and next.lhs == v.dst) {
-                if (next.dst != v.dst or next.rhs == v.dst) e.tee(cm.local(v.dst));
+                if (next.dst != v.dst or next.rhs == v.dst or next.factor == v.dst) e.tee(cm.local(v.dst));
                 forwarded = true;
                 continue;
             }

@@ -87,6 +87,161 @@ fn decision(words: []const u32) policy.Reason {
     return policy.choose(seq, integer.window(seq));
 }
 
+test "a64 jit optimizing compiler: masked counts, extracts and partial bit proofs" {
+    const shift = [_]u32{
+        0xd280_0421, // MOV X1,#33
+        0x1ac1_2002, // LSL W2,W0,W1 (a shift by one)
+        0x3600_0042, // TBZ W2,#0,+8
+    };
+    const w = plan(&shift);
+    try t.expectEqual(ir.Kind.lsl, w.code[1].kind);
+    try t.expectEqual(1, w.code[1].imm);
+    try t.expectEqual(ir.zr, w.code[1].rhs);
+    try t.expectEqual(true, w.taken.?);
+    try t.expectEqual(policy.Reason.forwarding, decision(&shift));
+    const varying = plan(&.{ shift[1], shift[2] });
+    try t.expectEqual(null, varying.taken);
+    const high = plan(&.{ shift[1], 0xb7f8_0042 }); // TBNZ X2,#63
+    try t.expectEqual(false, high.taken.?);
+    const rotate = plan(&.{0x93c1_4022}); // EXTR X2,X1,X1,#16
+    try t.expectEqual(ir.Kind.ror, rotate.code[0].kind);
+    try t.expectEqual(16, rotate.code[0].imm);
+    const mixed = plan(&.{ 0x1280_0000, 0x5280_0001, 0x1380_0422 }); // EXTR W2,W1,W0,#1
+    try t.expectEqual(ir.Kind.literal, mixed.code[2].kind);
+    try t.expectEqual(0x7fff_ffff, mixed.code[2].imm);
+    const cleared = plan(&.{ 0xd280_0000, 0xb378_1c20, 0x3600_0040 }); // zero, BFI X0,X1,#8,#8, TBZ #0
+    try t.expect(!cleared.code[0].keep);
+    try t.expectEqual(ir.Kind.ubfm, cleared.code[1].kind);
+    try t.expectEqual(true, cleared.taken.?);
+    const partial = plan(&.{ 0xf280_0020, 0xb378_1c20, 0xb500_0040 }); // MOVK X0,#1; BFI; CBNZ
+    try t.expectEqual(true, partial.taken.?);
+    try t.expectEqual(ir.Kind.bfm, partial.code[1].kind);
+    try t.expectEqual(null, plan(&.{ 0xf280_0020, 0xb378_1c20, 0x3740_0040 }).taken); // bit 8 unknown
+    try t.expectEqual(null, plan(&.{ 0xf280_0020, 0x8b02_0020, 0xb500_0040 }).taken); // X0 replaced
+}
+
+test "a64 jit optimizing compiler: three-source products and signed extensions" {
+    // W0 = -1, X1 = 2, X2 = 3. Long products extend W0 before multiplying.
+    for ([_]u32{ 0x1b01_0803, 0x1b01_8803, 0x9b21_0803, 0x9b21_8803, 0x9ba1_0803, 0x9ba1_8803 }, [_]u64{ 1, 5, 1, 5, 0x2_0000_0001, 0xffff_fffe_0000_0005 }) |word, expected| {
+        const folded = plan(&.{ 0x1280_0000, 0xd280_0041, 0xd280_0062, word });
+        try t.expectEqual(ir.Kind.literal, folded.code[3].kind);
+        try t.expectEqual(expected, folded.code[3].imm);
+    }
+    const versions = plan(&.{
+        0x9b01_0803, 0x9b01_0804, // MADD X3 and X4,X0,X1,X2
+        0x9100_0421, 0x9b01_0805, // new factor X1, MADD X5
+        0x9100_0442, 0x9b01_0806, // new accumulator X2, MADD X6
+    });
+    try t.expectEqual(ir.Kind.copy, versions.code[1].kind);
+    try t.expectEqual(3, versions.code[1].lhs);
+    try t.expectEqual(ir.Kind.madd, versions.code[3].kind);
+    try t.expectEqual(ir.Kind.madd, versions.code[5].kind);
+    const reduced = plan(&.{ 0x5280_0101, 0x9b01_7c02 }); // MUL X2,X0,8
+    try t.expectEqual(ir.Kind.lsl, reduced.code[1].kind);
+    try t.expectEqual(3, reduced.code[1].imm);
+    const zero = plan(&.{ 0xd2c0_0021, 0x9ba1_0803 }); // X1 = 1<<32, UMADDL reads W1
+    try t.expectEqual(ir.Kind.copy, zero.code[1].kind);
+    try t.expectEqual(2, zero.code[1].lhs);
+}
+
+test "a64 jit optimizing compiler: logical flags restrict predicates but retain N and Z" {
+    const tst = 0xea01_001f; // TST X0,X1
+    for ([_]u32{ 2, 3, 6, 7, 8, 9 }, [_]bool{ false, true, false, true, false, true }) |cc, taken| {
+        const pair = [_]u32{ tst, 0x5400_0040 | cc };
+        try t.expectEqual(policy.Reason.predicate, decision(&pair));
+        const b = plan(&pair);
+        try t.expectEqual(ir.Flags.dynamic, b.code[0].flags);
+        try t.expectEqual(taken, b.taken.?);
+    }
+    const csel = plan(&.{ tst, 0x9a81_2003, 0x5400_0040 }); // CSEL CS folds, B.EQ still reads Z
+    try t.expectEqual(ir.Kind.copy, csel.code[1].kind);
+    try t.expectEqual(1, csel.code[1].lhs);
+    try t.expectEqual(null, csel.taken);
+    const later = plan(&.{ tst, 0xeb02_001f, 0x5400_0042 }); // CMP X0,X2 replaces carry
+    try t.expectEqual(null, later.taken);
+    try t.expect(!later.code[0].keep);
+}
+
+test "a64 jit optimizing compiler: fused products, shifts and bit tests agree with runRef across side exits" {
+    const std = @import("std");
+    const jc = @import("../../emu/jitcore.zig");
+    const machine = @import("../machine.zig");
+    var ms = [_]machine.Machine{ try machine.Machine.init(t.allocator), try machine.Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const base = 0x10000;
+    var words: [1024]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x9abc_d513_b02f_2cc1);
+    const random = prng.random();
+    for (0..64) |case| {
+        const code = words[case * 16 ..][0..16];
+        const sf: u32 = if (case & 1 != 0) 0x8000_0000 else 0;
+        // X0 is the forwarded accumulator and the last multiplicand.
+        // Omitting its tee silently reads the stale register value.
+        code[0] = 0x9100_0420; // ADD X0,X1,#1
+        code[1] = ([_]u32{ 0x1b00_0040 | sf, 0x9b20_0040, 0x9ba0_0040 })[case % 3] |
+            (if (case & 2 != 0) @as(u32, 0x8000) else 0);
+        code[2] = sf | 0x1ac7_2000 | (@as(u32, @intCast(case / 4 % 4)) << 10); // shift by W7/X7
+        for (code[3..10]) |*slot| {
+            const wide = random.boolean();
+            const width: u32 = if (wide) 64 else 32;
+            const flag: u32 = if (wide) 0x8000_0000 else 0;
+            const n: u32 = @as(u32, random.int(u2)) << 5;
+            const rm: u32 = @as(u32, random.int(u2)) << 16;
+            const a: u32 = @as(u32, random.int(u2)) << 10;
+            const d: u32 = random.int(u2);
+            const shift = random.uintLessThan(u32, width) << 10;
+            const sub: u32 = if (random.boolean()) 0x8000 else 0;
+            slot.* = n | d | switch (random.int(u3)) {
+                0 => flag | 0x1ac0_2000 | rm | a,
+                1 => flag | 0x1380_0000 | (flag >> 9) | rm | shift,
+                2 => flag | 0x3300_0000 | (flag >> 9) | (random.uintLessThan(u32, width) << 16) | shift,
+                3 => flag | 0x1b00_0000 | rm | a | sub,
+                4 => 0x9b20_0000 | (flag >> 8) | rm | a | sub,
+                5 => flag | 0x5280_0000 | shift,
+                6 => flag | 0x7200_0000 | (flag >> 9) | (shift % ((width - 1) << 10)),
+                7 => flag | 0x1100_0000 | shift,
+            };
+        }
+        code[10] = sf | 0x6a01_001f; // TST X0,X1 or W0,W1
+        code[11] = switch (case / 16) {
+            0 => 0x5400_0060 | @as(u32, @intCast(case)), // every B.cond
+            1 => 0xb7f8_0060, // TBNZ X0,#63
+            2 => sf | 0x3400_0060, // CBZ
+            else => 0x3600_0060, // TBZ W0,#0
+        };
+        code[12] = 0x9a81_2004; // CSEL X4,X0,X1,CS
+        code[13] = 0xf100_0485; // SUBS X5,X4,#1
+        code[14] = 0x9a01_0006; // ADC observes flags along either edge
+        code[15] = machine.svc0;
+    }
+    for (&ms) |*m| {
+        m.code(base, &words);
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..64) |case| for ([_]u64{ 0, 31, 32, 63, 64, ir.full }) |count| {
+        for (&ms) |*m| {
+            m.regs = .{ .pc = base + case * 64, .nzcv = 0xf000_0000 };
+            m.regs.x[7] = count;
+        }
+        for (0..4) |r| {
+            const x = random.int(u64);
+            for (&ms) |*m| m.regs.x[r] = x;
+        }
+        const initial = ms[0].regs;
+        for ([_]u64{ 32, 2, 10, 11, 12, 13, 14, 15 }) |budget| {
+            for (&ms) |*m| m.regs = initial;
+            try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+        }
+    };
+    if (jc.enabled) {
+        try t.expect(ms[0].cpu.priv.jit.entries >= 64);
+        try t.expectEqual(0, ms[0].cpu.priv.jit.fails);
+    }
+}
+
 test "a64 jit optimizing compiler: select facts, never assume a dynamic predicate" {
     const Reason = policy.Reason;
     try t.expectEqual(Reason.fallback, decision(&.{}));

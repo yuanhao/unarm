@@ -39,6 +39,20 @@ fn describe(out: *std.ArrayList(u8), gpa: std.mem.Allocator, v: ir.Value) !void 
             .copy => {},
             .insert => try out.print(gpa, ", 0x{x} at bit {d}", .{ v.half, v.pre }),
             .ubfm, .sbfm => try out.print(gpa, ", shifts ({d}, {d}, {d})", .{ v.pre, v.right, v.post }),
+            .bfm, .extr => {
+                try out.appendSlice(gpa, ", ");
+                try register(out, gpa, v.rhs);
+                if (v.kind == .bfm)
+                    try out.print(gpa, ", shifts ({d}, {d}, {d})", .{ v.pre, v.right, v.post })
+                else
+                    try out.print(gpa, ", offset {d}", .{v.right});
+            },
+            .madd, .msub, .smaddl, .smsubl, .umaddl, .umsubl => {
+                try out.appendSlice(gpa, if (v.kind.subtract()) " - " else " + ");
+                try register(out, gpa, v.rhs);
+                try out.appendSlice(gpa, " * ");
+                try register(out, gpa, v.factor);
+            },
             .select => {
                 try out.appendSlice(gpa, ", ");
                 try register(out, gpa, v.rhs);
