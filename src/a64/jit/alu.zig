@@ -759,6 +759,7 @@ fn shrU(e: *Emit, n: u64) void {
 /// & 0xffffffff for a W form.
 fn low32(e: *Emit, w: bool) void {
     if (!w) return;
+    if (@import("kwemu_options").selective_ir) return cm.narrow(e);
     e.k64(0xffff_ffff);
     e.op(W.i64_and);
 }
@@ -848,7 +849,9 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         },
         .mov => {
             cm.get(e, o.b);
-            if (o.imm != ones) {
+            if (@import("kwemu_options").selective_ir and o.imm == 0xffff_ffff) {
+                cm.narrow(e);
+            } else if (o.imm != ones) {
                 e.k64(o.imm);
                 e.op(W.i64_and);
             }
@@ -858,7 +861,9 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             cm.get(e, o.b);
             e.k64(o.imm);
             e.op(W.i64_add);
-            if (o.d != 0) {
+            if (@import("kwemu_options").selective_ir) {
+                low32(e, o.d != 0);
+            } else if (o.d != 0) {
                 e.k64(ones >> @intCast(o.d));
                 e.op(W.i64_and);
             }
@@ -886,7 +891,10 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             cm.get(e, o.b);
             e.k64(o.imm);
             e.op(logicOp(o.e));
-            if (o.d != 0) {
+            if (@import("kwemu_options").selective_ir) {
+                // An AND immediate confined to W already clears the high word.
+                low32(e, o.d != 0 and (o.e != 1 or o.imm > 0xffff_ffff));
+            } else if (o.d != 0) {
                 e.k64(ones >> @intCast(o.d));
                 e.op(W.i64_and);
             }

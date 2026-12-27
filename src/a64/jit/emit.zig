@@ -182,12 +182,22 @@ pub fn prepareRegisters(e: *Emit) void {
 /// Each compiled interval has only sequential PCs before its final op.
 /// A followed conditional exit can skip bytes even on the continuing path.
 pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool) u64 {
-    if (!@import("kwemu_options").unoarm_ir) {
+    const options = @import("kwemu_options");
+    if (!options.unoarm_ir or options.selective_ir) {
         const opt = @import("optimizer.zig");
         var pc = b.pc;
         var k: usize = 0;
         while (k < all.len) {
             const n = opt.window(all[k..]);
+            if (options.selective_ir and @import("../compiler/policy.zig").choose(all[k..], n) != .fallback) {
+                const used = @import("../compiler/pipeline.zig").compile(e, all[k..], .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop });
+                if (used != 0) {
+                    const last = k + used - 1;
+                    pc = nextPc(all[last], pc +% (used - 1) * 4);
+                    k = last + 1;
+                    continue;
+                }
+            }
             if (n >= 2) {
                 // Keep the release emitter's call order. Outlining this
                 // setup changes the layout of the generated SDK.
@@ -196,7 +206,12 @@ pub fn emitOptimized(e: *Emit, all: []const Op, b: *const Block, self_loop: bool
                     reload(e);
                     e.x.stale = false;
                 }
-                opt.compile(e, all[k..][0..n]);
+                if (options.selective_ir and n == 2 and @import("../compiler/policy.zig").independent(all[k..][0..2])) {
+                    alu.emit(e, all[k], .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop });
+                    alu.emit(e, all[k + 1], .{ .k = k + 1, .pc = pc +% 4, .b = b, .self_loop = self_loop });
+                } else {
+                    opt.compile(e, all[k..][0..n]);
+                }
                 k += n;
                 pc +%= n * 4;
             } else {

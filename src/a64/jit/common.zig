@@ -359,3 +359,10 @@ pub fn wr(slot: u8) Use {
 pub fn abc(o: ops.Op) Use {
     return rd(o.b).with(rd(o.c)).with(wr(o.a));
 }
+
+/// A W write zero-extends its low word. Use the IR backend's two Wasm
+/// opcodes even on a direct path, without constructing a window.
+pub fn narrow(e: *Emit) void {
+    e.op(W.i32_wrap);
+    e.op(W.i64_ext_u);
+}

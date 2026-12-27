@@ -44,7 +44,9 @@ pub fn build(b: *std.Build) void {
     const jit = b.option(bool, "kwemu-jit", "kwemu: wasm JIT tier, needs the unkernel.kw_host_jit_* host imports (default: false)") orelse false;
     const jit_threshold = b.option(u32, "kwemu-jit-threshold", "kwemu: retired instructions in a block before it is compiled (default: 131072)") orelse 1 << 17;
     const optimize_a64 = b.option(bool, "unoarm-optimize", "Optimize A64 integer runs before emitting Wasm") orelse true;
-    const unoarm_ir = b.option(bool, "unoarm-ir", "Use the experimental UnoARM IR compiler instead of the release integer optimizer") orelse false;
+    const selective_ir = b.option(bool, "unoarm-selective", "Use IR only for promising A64 windows") orelse false;
+    const unoarm_ir = b.option(bool, "unoarm-ir", "Use the experimental UnoARM IR compiler instead of the release integer optimizer") orelse selective_ir;
+    if (selective_ir and !unoarm_ir) @panic("selective compilation requires the IR compiler");
     if (unoarm_ir and !optimize_a64) @panic("the IR compiler requires -Dunoarm-optimize=true");
     const compact_a64 = b.option(bool, "unoarm-compact", "Use compact Wasm selection in the optimizing compiler") orelse false;
     if (compact_a64 and !optimize_a64) @panic("compact selection requires -Dunoarm-optimize=true");
@@ -83,8 +85,8 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, optimize_a64, compact_a64, unoarm_ir, selective_ir, predecode, path_engine, path_learn, path_shift, path_selective, learn_exit, pairs, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -335,7 +337,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unoarm_ir: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, optimize_a64: bool, compact_a64: bool, unoarm_ir: bool, selective_ir: bool, predecode: bool, path_engine: PathEngine, path_learn: bool, path_shift: u32, path_selective: bool, learn_exit: bool, pairs: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -359,6 +361,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "compact_a64", compact_a64);
     o.addOption(bool, "optimize_a64", optimize_a64);
     o.addOption(bool, "unoarm_ir", unoarm_ir);
+    o.addOption(bool, "selective_ir", selective_ir);
     o.addOption(u32, "jit_targets", jit_targets);
     o.addOption(u32, "jit_grow", jit_grow);
     o.addOption(u32, "jit_chain_grow_shift", jit_chain_grow_shift);

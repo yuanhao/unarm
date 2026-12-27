@@ -55,6 +55,7 @@ fn shift(e: *Emit, opc: u8, n: u64) void {
 }
 fn mask(e: *Emit, m: u64) void {
     if (m == ones) return;
+    if (@import("kwemu_options").selective_ir and m == 0xffff_ffff) return cm.narrow(e);
     e.k64(m);
     e.op(W.i64_and);
 }

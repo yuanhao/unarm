@@ -7,6 +7,9 @@ const O = @import("a64/ops.zig");
 const ir = @import("a64/compiler/ir.zig");
 const lift = @import("a64/compiler/lift.zig");
 const opt = @import("a64/compiler/optimize.zig");
+const policy = @import("a64/compiler/policy.zig");
+const integer = @import("a64/jit/optimizer.zig");
+const selective = @import("kwemu_options").selective_ir;
 
 fn usage(io: std.Io) !u8 {
     try std.Io.File.stderr().writeStreamingAll(io, "usage: zig build inspect-ir -- 12800000 3100041f 9a820023 54000042\n");
@@ -69,6 +72,17 @@ pub fn main(init: std.process.Init) !u8 {
     defer out.deinit(gpa);
     var i: usize = 0;
     while (i < ops.len) {
+        if (selective) {
+            const n = integer.window(ops[i..]);
+            const reason = policy.choose(ops[i..], n);
+            if (reason == .fallback) {
+                const route = if (n < 2) "ordinary emitter" else if (n == 2 and policy.independent(ops[i..][0..2])) "independent ALU pair" else "integer optimizer";
+                try out.print(gpa, "+{x:0>4} {s}  {d} guest instruction{s}\n", .{ i * 4, route, @max(n, 1), if (n < 2) "" else "s" });
+                i += @max(n, 1);
+                continue;
+            }
+            try out.print(gpa, "IR candidate ({s})  ", .{@tagName(reason)});
+        }
         var b: ir.Block = .{};
         lift.lift(&b, ops[i..]);
         if (b.count() < 2) {
