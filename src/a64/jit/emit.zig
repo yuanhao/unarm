@@ -54,6 +54,7 @@ pub const bits = @import("bits.zig");
 pub const mem = @import("mem.zig");
 pub const branch = @import("branch.zig");
 
+pub const templates = @import("../compiler/templates.zig");
 pub const Op = O.Op;
 /// The core instantiated for A64: `C.ready`, `C.noteExit`, ... (tier.zig).
 pub const C = jc.Jit(@This());

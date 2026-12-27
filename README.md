@@ -95,15 +95,16 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The SDK and unkernel libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. Two optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
+The SDK and unkernel libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. The optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
 
 | Compiler | Build | Output |
 | --- | --- | --- |
 | Release | `npm run build` | `zig-out/unoarm.wasm` |
 | Full IR | `npm run build:ir` | `zig-out/ir/unoarm.wasm` |
 | Selective IR | `npm run build:selective` | `zig-out/selective/unoarm.wasm` |
+| Selective IR with CPU sharing | `npm run build:multicore` | `zig-out/multicore/unoarm.wasm` |
 
-The package and offline demo use the release SDK. Pass the bytes of either optional SDK to `createEngine` to try it. All three builds can coexist in one checkout.
+The package and offline demo use the release SDK. Pass the bytes of any optional SDK to `createEngine` to try it. All builds can coexist in one checkout.
 
 ### Selective compilation
 
@@ -136,6 +137,18 @@ npm run bench:policy
 ```
 
 In Zig, `-Dunoarm-selective=true` enables IR and the policy together. For full IR use `-Dunoarm-ir=true` alone. Both require window optimization. Skipping IR analysis does not bypass guard checks, alter JIT thresholds or change the CPU ABI.
+
+### Reuse translations across CPU workers
+
+On an SMP kernel, CPU workers can encounter the same guest instructions with different block indices and op numbers. The [translation cache](src/a64/compiler/templates.zig) shares the ARM64-to-Wasm work through the VM’s own linear memory. Each worker still compiles the Wasm in its host, creates an instance, warms it and owns its function table and eviction policy. There is no disk cache or cross-VM channel.
+
+The compiler checks for reuse after choosing and ordering a region. A hash picks one of 256 cells. A match requires the same normalized instructions and operands, guest PCs, block boundaries, emission limits, applicable branch predictions, CPU features and host configuration. A cell holds up to 8 KiB of decoded operations and Wasm combined. The bank takes at most 2.25 MiB per VM including metadata. Larger modules compile locally. Workers never wait for the bank. For one outstanding claim, a single contender can interpret a pass and retry. Eager compilation and region growth always proceed immediately.
+
+While compilation is in progress, another CPU can change guest mappings. The shared compiler checks return targets against a bounded list of decoded members without reading the instruction before a possible return site.
+
+A v1 region records the byte offsets of its block index, op guard and generation load. A receiving CPU can bind another way of the same block set if every encoding still fits. Otherwise it emits locally. V2 requires identical block indices. After local tenure, the CPU writes the full op numbers and runs the normal page generation, invalidation, permission, interrupt and budget checks. No cache claim spans a host call.
+
+Build the SDK with `npm run build:multicore` or run `npm run test:multicore`. This SDK exercises multiple CPU contexts within one Wasm instance. Separate calls to `createEngine` have independent memory. For concurrent workers, build the shared-memory kernel archive with `sh scripts/unkernel.sh "$kernel" --multicore`. It enables selective IR in both archives and adds `-Dunoarm-multicore=true` only to SMP. The release build remains the default.
 
 ### Inspect a compilation
 
@@ -253,7 +266,7 @@ kernel/build.sh kernel
 kernel/build.sh smp
 ```
 
-For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective` and `zig-out/ir`, separate from the release archives.
+For selective compilation, run `sh scripts/unkernel.sh "$kernel" --selective` from UnoARM. For full IR use `--ir`. Set both variables to the paths the helper prints before building the kernel. The preview archives live under `zig-out/selective`, `zig-out/ir` and `zig-out/multicore`, separate from the release archives.
 
 The helper compares both C headers before building. It writes the two libraries under UnoARM and leaves the kernel checkout alone. The following kernel builds use the normal external CPU hooks and update unkernel's build outputs. The SMP library uses atomics. Both builds expose the optional interaction hint, which starts at zero and requires an explicit host call to change. Rebuild both variants together when changing engines. Run `unset KWEMU KWEMU_SMP` and rebuild both to switch back. Desktop application tests also require a Linux guest image.
 

@@ -35,6 +35,9 @@
 //!       2^`max_cost_shift` (`costShift`; 1 = the built-in one again). flags
 //!       bit 0 (`compile_warm`): f(x, 0, irqp, jl) returns 0 at once, so the
 //!       host may call it to make a lazy engine compile f inside the call.
+//!       With -Dunoarm-multicore, informational bits 1..5 report a template
+//!       hit, foreign CPU hit, region, busy fallback or publication respectively.
+//!       The host still compiles, binds, warms and frees its own local slot.
 //!   kw_host_jit_free(slot: u32)
 //!       Put the slot's original function back and drop the module.
 //!
@@ -1103,7 +1106,7 @@ pub const tlb_w_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "tlb_w");
 /// Data-TLB index mask applied to va >> 8: (entries - 1) * 16-byte entries.
 const dtlb_mask: u64 = (@typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_r")).array.len - 1) << 4;
 
-const blocks_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "blocks");
+pub const blocks_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "blocks");
 const tlb_x_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "tlb_x");
 const XTlb = @typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_x")).array.child;
 /// Exec-TLB sets (2 ways each).
@@ -1198,6 +1201,11 @@ pub const Error = error{ Unsupported, Overflow };
 /// [0] is the block that got hot) and its emission state.
 pub const Region = struct {
     cpu: *Cpu,
+    // v1 embeds three more per-CPU operands than the tenured op ID.
+    // These are byte offsets recorded by the emitter, never Wasm scans.
+    sites: if (options.multicore) [max_members]Sites else void = undefined,
+    // If gathering released a live region, finish its replacement now.
+    replaced: if (options.multicore) bool else void = if (options.multicore) false else {},
     n: usize = 0,
     idx: [max_members]u32 = undefined,
     /// Member being emitted, and number of members in the current `emitMembersOf` list.
@@ -1214,6 +1222,8 @@ pub const Region = struct {
     /// Byte offset in `State.buf` of each member's 5-byte padded `b.op`
     /// i32.const in `checkedEntry`, patched after `tenure` succeeds.
     op_patch: [max_members]usize = undefined,
+
+    pub const Sites = struct { index: u16, op: u16, generation: u16 };
 
     pub fn block(rg: *const Region, m: usize) *const Block {
         return &rg.cpu.priv.blocks[rg.idx[m]];
@@ -2161,6 +2171,8 @@ pub fn Jit(comptime I: type) type {
             // emit buffer: avoids evicting live tenured blocks for members that
             // overflow and are dropped. Each member's `checkedEntry` reserves a
             // 5-byte i32.const for its op number, patched once tenured.
+            const sharing = options.multicore and @hasDecl(I, "templates") and !@hasDecl(@import("root"), "kwemuOfflineImmediate");
+            var flags: if (sharing) u32 else void = if (sharing) compile_warm else {};
             var closed = false;
             var limit: usize = b.n;
             var len: usize = 0;
@@ -2170,7 +2182,17 @@ pub fn Jit(comptime I: type) type {
                     var work_rg = rg.*;
                     if (work_rg.n > 1) orderRegionRpo(cpu, &work_rg);
                     const b0 = if (work_rg.n > 1) work_rg.block(0) else b;
-                    if (emitModuleClosed(cpu, b0, if (work_rg.n > 1) &work_rg else null, &limit, closed)) |n| {
+                    if (if (sharing)
+                        I.templates.translate(cpu, b0, if (work_rg.n > 1) &work_rg else null, &limit, closed, hot and !rg.replaced, &flags, emitModuleClosed)
+                    else
+                        emitModuleClosed(cpu, b0, if (work_rg.n > 1) &work_rg else null, &limit, closed)) |n|
+                    {
+                        if (sharing and n == 0) {
+                            // One interpreted pass gives a concurrent producer a
+                            // chance to finish. Each claim can defer once.
+                            b.jx.st = 1;
+                            return;
+                        }
                         if (work_rg.n > 1) {
                             rg.idx = work_rg.idx;
                             rg.op_patch = work_rg.op_patch;
@@ -2240,7 +2262,7 @@ pub fn Jit(comptime I: type) type {
             if (!home) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
             st.growth_units[i] = growthUnits(len);
-            const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm);
+            const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), if (sharing) flags else compile_warm);
             if (r < 0) {
                 if (hot) b.jx.st = never;
                 st.fails += 1;
@@ -2932,6 +2954,7 @@ pub fn Jit(comptime I: type) type {
                 for (st.members[i]) |m| {
                     if (m != 0 and usable(cpu, &cpu.priv.blocks[m - 1])) addMember(rg, m - 1);
                 }
+                if (options.multicore) rg.replaced = true;
                 freeSlot(cpu, i, .grow);
                 st.grows += 1;
             }
@@ -3189,6 +3212,7 @@ pub fn Jit(comptime I: type) type {
             rg.cur = m;
             // A member may be entered first: its own state starts afresh.
             I.beginMember(e, all[0..u]);
+            if (options.multicore and e.ok) rg.sites[m].index = @intCast(e.pos + 1);
             e.k64(rg.idx[m]);
             e.set(l_cur);
             // A self-loop (a guest: its home is a module of its own) branches
@@ -3263,6 +3287,7 @@ pub fn Jit(comptime I: type) type {
             e.open(W.@"if", W.void_t);
             e.get(l_cpu);
             e.addr();
+            if (options.multicore and e.ok) rg.sites[m].op = @intCast(e.pos + 2);
             e.mem(W.i32_load, 2, at + @offsetOf(Block, "op"));
             e.op(W.i32_const);
             rg.op_patch[m] = e.reserve();
@@ -3271,6 +3296,7 @@ pub fn Jit(comptime I: type) type {
             const set: u64 = tlb_x_off + 2 * ((b.pc >> 12) % xtlb_sets) * @sizeOf(XTlb) + @offsetOf(XTlb, "gen");
             e.get(l_cpu);
             e.addr();
+            if (options.multicore and e.ok) rg.sites[m].generation = @intCast(e.pos + 2);
             e.mem(W.i64_load, 3, at + @offsetOf(Block, "tgen"));
             e.tee(l_tg);
             e.get(l_cpu);

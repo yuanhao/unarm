@@ -291,9 +291,22 @@ pub fn clusterEdges(o: Op, b: *const Block) Edges {
 /// Whether block `tb` starts immediately after a BL or BLR (a plausible RET
 /// return site). Page-start blocks (offset 0) return true conservatively.
 fn isCallReturnSite(tb: *const Block) bool {
+    // During SMP compilation a peer may recycle guest mappings. Never
+    // read the preceding instruction in the shared compiler. Try the
+    // bounded candidate list and let targetIf check the exact return PC.
+    if (@import("kwemu_options").multicore) return true;
     if (tb.pc & 0xfff == 0) return true;
     const prev = kwemu.Cpu.hostRead(u32, tb.host - 4);
     return (prev & 0xfc00_0000 == 0x9400_0000) or (prev & 0xffff_fc1f == 0xd63f_0000);
+}
+
+test "a64 jit optimizing compiler: multicore RET prediction uses no guest mapping" {
+    if (!@import("kwemu_options").multicore) return error.SkipZigTest;
+    var b: Block = undefined;
+    b.pc = 0x10004;
+    // A non-page-start target with no valid predecessor host address.
+    b.host = 0;
+    try @import("std").testing.expect(isCallReturnSite(&b));
 }
 
 /// A plain register branch can dispatch a switch among many local cases.

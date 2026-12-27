@@ -34,7 +34,7 @@ The live site and Linux image are external integration checks. Keep the build, r
 
 Use `zig build inspect-ir -- 12800000 3100041f 9a820023 54000042` to inspect a small program before writing a test. Keep the lifter independent of the Wasm backend and the optimization passes independent of the ARM64 decoder. Extend [the IR tests](src/a64/compiler/tests.zig) when adding a transformation. Also exercise the actual generated code in [the differential tests](src/a64/jit/tests.zig). Include both branch outcomes, W/X aliases, budget boundaries and faults where applicable.
 
-The default SDK uses the release optimizer. Use separate outputs for the release optimizer, full IR and selective IR. Both preview test commands rebuild the SDK before testing its output.
+The default SDK uses the release optimizer. Use separate outputs for the release optimizer, full IR and selective IR. The preview test commands rebuild each SDK before testing its output.
 
 ```sh
 npm run build
@@ -60,6 +60,21 @@ npm run test:compiler-fuzz -- --traps
 When changing [selection](src/a64/compiler/policy.zig), add direct decision tests in [compiler/tests.zig](src/a64/compiler/tests.zig) and exercise the selected and rejected cases against the interpreter. Keep decisions independent of application identity. Compare identical ELF offsets with `npm run bench:policy -- program.elf offsets.json` before running the Linux and desktop checks. A smaller module alone does not establish a speedup.
 
 Use the reported `caseSeed` with `SEED=<caseSeed> PROGRAMS=1` for one failing case. To reproduce prior code replacements, use the original `seed` and reported `programs` count. Keep the same trap setting.
+
+## Verify multicore translation sharing
+
+```sh
+npm run test:multicore
+npm run test:cpu -- -Dunoarm-selective=true -Dunoarm-multicore=true
+npm run build:selective
+node test/multicore.mjs --control zig-out/selective/unoarm.wasm
+```
+
+The [SDK test](test/multicore.mjs) alternates two ABI 7 CPU contexts, compares them with the reference interpreter, and repeats in an independent worker VM. A deliberate block-set collision moves a region guard. The test compares the consumer’s installed Wasm with a cold compilation, including every relocated operand. A guest store through a writable alias changes the executable code and then restores it. Keep the two-CPU Linux rewrite and permission tests as the concurrent check.
+
+For diagnostics, count successful `kw_host_jit_compile` calls and byte lengths separately by flag. Bit 0 retains the warmup contract. In the multicore build, masks `0x02`, `0x04`, `0x08`, `0x10` and `0x20` mark a cache hit, a hit from a different CPU, a region, a busy bypass and a publication. A hit still requires a host install. Measure elapsed time with the standard host. Compare against both selective IR and build 422 with matched app order.
+
+When adding an instruction or emitter optimization, account for every new code generation input in the template key. Record every new CPU-local immediate in the emitter or require it to match exactly. Preserve the deterministic collision test and the unchanged single-CPU outputs.
 
 ## Linux application runner
 

@@ -15,6 +15,8 @@
     "test:ir": "npm run build:ir && sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
     "build:selective": "sh scripts/engine.sh sdk -Dunoarm-selective=true --prefix zig-out/selective && sh scripts/fixture.sh",
     "test:selective": "npm run build:selective && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=selective npm test && node test/compiler-fuzz.mjs zig-out/selective/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/selective/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/selective/unoarm.wasm",
+    "build:multicore": "sh scripts/engine.sh sdk -Dunoarm-selective=true -Dunoarm-multicore=true --prefix zig-out/multicore && sh scripts/fixture.sh",
+    "test:multicore": "npm run build:multicore && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dunoarm-multicore=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=multicore npm test && node test/multicore.mjs && node test/compiler-fuzz.mjs zig-out/multicore/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/multicore/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/multicore/unoarm.wasm",
     "demo": "node examples/run.mjs",
     "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
     "bench:comparisons": "node examples/measure-comparisons.mjs",
