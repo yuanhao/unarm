@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Yuanhao Li
+# Adapt the shared transaction, bank and exact-match tests to ABI 9.
+--- a/src/a64/compiler/templates.zig
++++ b/src/a64/compiler/templates.zig
+@@ -8,7 +8,6 @@
+ const opts = @import("kwemu_options");
+ const jc = @import("../../emu/jitcore.zig");
+ const kw = @import("../../emu/kwemu.zig");
+-const path = @import("../../emu/path.zig");
+ const a64 = @import("../jit/emit.zig");
+ const Cpu = kw.Cpu;
+ const Block = kw.Block;
+@@ -16,7 +15,8 @@
+ const Context = struct {
+     isa: u64,
+     caps: u32,
+-    base: u32,
++    layout: u64,
++    fp_level: u8,
+     maximum: u32,
+     count: u8,
+     limit: u8,
+@@ -31,7 +31,8 @@
+         return .{
+             .isa = cpu.priv.a64.isa,
+             .caps = st.caps,
+-            .base = st.slot_base,
++            .layout = cpu.cache_size,
++            .fp_level = st.fp_emit_level,
+             .maximum = st.region_max,
+             .count = if (rg) |r| @intCast(r.n) else 1,
+             .limit = if (rg == null) @intCast(limit) else 0,
+@@ -48,23 +49,20 @@
+     pc: u64,
+     end: u64,
+     index: u32,
+-    hint: u32,
++    sp_mask: u8,
++    narrow: bool,
++    calls: bool,
+     n: u8,
+-    instructions: u8,
+-
+-    fn init(b: *const Block, rg: ?*jc.Region, i: usize) Member {
+-        // Only the stable target fragment and side exit affect emission.
+-        // Never compare the run length, compiled slot or local arena offset.
+-        // Stable direct exits do not specialize code. The region has
+-        // already been ordered and any trace truncation is in the ops.
+-        const observed = if (rg) |r| path.learns and b.jx.st < jc.compiled and path.stable(b.jx.hits) and
+-            (path.sideIndex(b.jx.hits) != 0 or a64.indirect(a64.ops(r.cpu, b)[b.n - 1])) else false;
++    instructions: u16,
++
++    fn init(cpu: *Cpu, b: *const Block, rg: ?*jc.Region, i: usize) Member {
+         return .{
+             .pc = b.pc,
+             .end = b.end_pc,
+             .index = if (rg) |r| r.idx[i] else 0,
+-            .hint = if (observed) (b.jx.hits & 0x03ff_ffff) | 0x8000_0000 |
+-                (if (b.jx.st == jc.never) @as(u32, 0x4000_0000) else 0) else 0,
++            .sp_mask = b.sp_mask,
++            .narrow = jc.narrowChecks(cpu, b.pc),
++            .calls = jc.fpCalls(cpu, b.pc),
+             .n = b.n,
+             .instructions = b.ninsn,
+         };
+@@ -86,11 +84,20 @@
+ }
+
+ fn rebase(bytes: []u8, sites: jc.Region.Sites, old: u32, new: u32) bool {
+-    // All four ways in a block set have the same signed LEB width.
+-    // Only the two low bits of the i64.const differ.
++    // ABI 9 holds a CPU-relative byte displacement in l_cur. The SLEB
++    // must keep its width and remain positive. Both guards use ULEB.
+     if (old >> 2 != new >> 2) return false;
+-    bytes[sites.index] = (bytes[sites.index] & 0xfc) | @as(u8, @truncate(new & 3));
+-    const at = jc.blocks_off + @as(u64, new) * @sizeOf(Block);
++    const at = kw.Layout.blocks + @as(u64, new) * @sizeOf(Block);
++    var v = at;
++    for (bytes[sites.index..]) |*byte| {
++        const more = byte.* & 0x80;
++        byte.* = @as(u8, @truncate(v & 127)) | more;
++        v >>= 7;
++        if (more == 0) {
++            if (v != 0 or byte.* & 0x40 != 0) return false;
++            break;
++        }
++    } else return false;
+     return writeOffset(bytes, sites.op, at + @offsetOf(Block, "op")) and
+         writeOffset(bytes, sites.generation, at + @offsetOf(Block, "tgen"));
+ }
+@@ -100,6 +107,8 @@
+ const Cell = struct {
+     owner: u32 align(128) = 0,
+     size: u16 = 0,
++    hints: u16 = 0,
++    v2: bool = false,
+     prefix: u8 = 0,
+     producer: usize = 0,
+     context: Context = undefined,
+@@ -130,7 +139,7 @@
+         var pos: usize = 0;
+         for (0..ctx.count) |i| {
+             const b = if (rg) |r| r.block(i) else head;
+-            var key = Member.init(b, rg, i);
++            var key = Member.init(cpu, b, rg, i);
+             // Only v1 records every reference to the block index. v2 can
+             // also emit curV2 on individual exits and requires exact indices.
+             if (rg != null and ctx.caps & jc.cap_v2 == 0) key.index = self.members[i].index;
+@@ -147,6 +156,14 @@
+                 if (!rebase(cpu.priv.jit.buf[0..self.size], self.sites[i], self.members[i].index, r.idx[i])) return null;
+             }
+         }
++        @as(*a64.Emit, @ptrCast(&cpu.priv.emit)).hint_len = self.hints;
++        // A v2 cluster does not call fpBegin. A single-cluster fallback
++        // does, so the capability bit alone cannot distinguish the two.
++        if (self.v2) {
++            cpu.priv.jit.fp_emit_level = 0;
++            cpu.priv.jit.fp_emit_can = false;
++            cpu.priv.jit.fp_emit_hold = 0;
++        }
+         limit.* = self.prefix;
+         return self.size;
+     }
+@@ -162,7 +179,7 @@
+         var pos: usize = 0;
+         for (0..ctx.count) |i| {
+             const b = if (rg) |r| r.block(i) else head;
+-            self.members[i] = Member.init(b, rg, i);
++            self.members[i] = Member.init(cpu, b, rg, i);
+             const bytes = std.mem.sliceAsBytes(a64.ops(cpu, b));
+             @memcpy(self.data[pos..][0..bytes.len], bytes);
+             pos += bytes.len;
+@@ -180,6 +197,9 @@
+         self.producer = @intFromPtr(cpu);
+         self.context = ctx;
+         self.prefix = @intCast(limit);
++        const e: *const a64.Emit = @ptrCast(&cpu.priv.emit);
++        self.hints = @intCast(e.hint_len);
++        self.v2 = rg != null and e.v2;
+         self.size = @intCast(size);
+         return true;
+     }
+@@ -273,7 +293,8 @@
+     var m = try Machine.init(t.allocator);
+     defer m.deinit();
+     const cpu = m.cpu;
+-    var block = Block{ .pc = 0x24000, .end_pc = 0x24004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .mask = 1 };
++    @as(*a64.Emit, @ptrCast(&cpu.priv.emit)).hint_len = 0;
++    var block = Block{ .pc = 0x24000, .end_pc = 0x24004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .sp_mask = 0, .mask = 1 };
+     const op = &cpu.opArena(a64.Op)[0];
+     op.* = @import("../ops.zig").decode(0x91000400, block.pc).op();
+     const cell = try t.allocator.create(Cell);
+@@ -322,10 +343,11 @@
+     var m = try Machine.init(t.allocator);
+     defer m.deinit();
+     const cpu = m.cpu;
++    @as(*a64.Emit, @ptrCast(&cpu.priv.emit)).hint_len = 0;
+     // The host capabilities are part of the template key. Exercise
+     // deferral with the same non-eager host throughout the test.
+     cpu.priv.jit.caps &= ~jc.cap_eager;
+-    const block = Block{ .pc = 0x26000, .end_pc = 0x26004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .mask = 1 };
++    const block = Block{ .pc = 0x26000, .end_pc = 0x26004, .tgen = 1, .host = 0, .op = 0, .n = 1, .ninsn = 1, .sp_mask = 0, .mask = 1 };
+     const op = &cpu.opArena(a64.Op)[0];
+     op.* = @import("../ops.zig").decode(0x91000400, block.pc).op();
+     const mixed = mix(block.pc, 0);

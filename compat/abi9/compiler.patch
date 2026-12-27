@@ -4,7 +4,24 @@
 # The ABI 9 integration applies only to a temporary unkernel source copy.
 --- a/build.zig
 +++ b/build.zig
-@@ -77,6 +77,7 @@
+@@ -60,8 +60,14 @@
+     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
+     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
+     const cache_grow_after = b.option(u32, "kwemu-cache-grow-after", "kwemu, for tests: caches that can grow do so after this many compiles, whatever they dropped (default: 0 = never)") orelse 0;
+-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
+-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
++    const policy = UnoARM{
++        .mode = b.option(Mode, "unoarm-mode", "UnoARM compiler policy") orelse .proven,
++        .multicore = b.option(bool, "unoarm-multicore", "Coordinate ARM64 translation in shared memory") orelse false,
++        .baseline = b.option(bool, "unoarm-baseline", "Direct Wasm emission for simple loops") orelse false,
++        .adaptive = b.option(bool, "unoarm-adaptive", "Adaptive loop admission") orelse false,
++    };
++    const kw_opts_mod = kwOptions(b, policy, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
++    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, policy, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
+     const wasm64 = b.resolveTargetQuery(.{
+         .cpu_arch = .wasm64,
+         .os_tag = .freestanding,
+@@ -77,6 +83,7 @@
      const lib_wasm = b.addLibrary(.{ .name = "kwemu", .linkage = .static, .root_module = lib_wasm_mod });
      b.installArtifact(lib_wasm); // zig-out/lib/libkwemu.a
      const obj_wasm = b.addObject(.{ .name = "kwemu", .root_module = lib_wasm_mod });
@@ -12,7 +29,7 @@
      b.getInstallStep().dependOn(&b.addInstallLibFile(obj_wasm.getEmittedBin(), "kwemu.o").step);
      b.getInstallStep().dependOn(&b.addInstallHeaderFile(b.path("include/kw_emu.h"), "kw_emu.h").step);
      const lib_native = b.addLibrary(.{ .name = "kwemu", .linkage = .static, .root_module = kwemuModule(b, native, optimize, kw_h_native, kw_opts_mod) });
-@@ -129,7 +130,14 @@
+@@ -129,7 +136,14 @@
      harness_jit.entry = .disabled;
      harness_jit.rdynamic = true;
      harness_jit.export_table = true;
@@ -28,18 +45,37 @@
      b.installArtifact(harness_jit); // zig-out/bin/kwemu-harness-jit.wasm
      // The object a kernel links with the JIT (kernel/build.sh's default), so
      // that test/a64-test.mjs can check its imports too.
-@@ -266,6 +274,8 @@
+@@ -264,8 +278,18 @@
+     test_step.dependOn(&a64_e2e.step);
+ }
 
- fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
++const Mode = enum { proven, control, compact, selective, ir };
++const UnoARM = struct { mode: Mode, multicore: bool, baseline: bool, adaptive: bool };
++
++fn kwOptions(b: *std.Build, policy: UnoARM, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
      const o = b.addOptions();
-+    o.addOption(bool, "compact_a64", false);
-+    o.addOption(bool, "proven_ir", true);
++    o.addOption(bool, "compact_a64", policy.mode == .compact);
++    o.addOption(bool, "proven_ir", policy.mode == .proven);
++    o.addOption(bool, "selective_ir", policy.mode == .selective);
++    o.addOption(bool, "full_ir", policy.mode == .ir);
++    o.addOption(bool, "multicore", policy.multicore);
++    o.addOption(bool, "baseline", policy.baseline or policy.adaptive);
++    o.addOption(bool, "adaptive", policy.adaptive);
      o.addOption(bool, "a64_ref", a64_ref);
      o.addOption(u32, "a64_fuzz", a64_fuzz);
      o.addOption(u64, "a64_fuzz_seed", a64_fuzz_seed);
 --- a/src/a64/jit/emit.zig
 +++ b/src/a64/jit/emit.zig
-@@ -182,6 +182,16 @@
+@@ -59,6 +59,7 @@
+ pub const Op = O.Op;
+ /// The core instantiated for A64: `C.ready`, `C.noteExit`, ... (tier.zig).
+ pub const C = jc.Jit(@This());
++pub const templates = @import("../compiler/templates.zig");
+ pub const Emit = C.Emit;
+
+ /// What translated ops read and write: X0..X30 and SP (bits 0..31 of
+@@ -182,6 +183,16 @@
      };
  }
 
@@ -56,7 +92,7 @@
  pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
      const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
      const fast = if (family(o.h) == .none) gen.decode(o.aux()) else null;
-@@ -232,7 +242,7 @@
+@@ -232,7 +243,7 @@
  fn generic(e: *Emit, o: Op, at: At) void {
      std.debug.assert(!e.x.vec.seg.on); // (`vec.segClass`: a segment runs no op that cannot be run again)
      if (alwaysTraps(o.aux())) return e.handBack(at.k, at.pc);
@@ -65,16 +101,24 @@
      if (!e.x.stale) spill(e, u);
      e.get(jc.l_x);
      e.get(jc.l_cpu);
-@@ -285,7 +295,7 @@
+@@ -285,7 +296,15 @@
 
  /// Load every register local of the module again (after `generic`).
  fn reload(e: *Emit) void {
 -    const u = e.use.?.*;
 +    const u = e.emission.?.use.?.*;
++    // A generic helper may have updated any architectural register.
++    // Reload only the current owner of each shared physical slot.
++    if (!e.v2) {
++        if (e.rg) |rg| {
++            const private = rg.inputs.private;
++            if (private != 0) return loadRegs(e, u, .{ .x = private & ~rg.inputs.reads[rg.cur] });
++        }
++    }
      loadRegs(e, u, .{});
  }
 
-@@ -296,6 +306,7 @@
+@@ -296,6 +315,7 @@
  pub const l_va = cm.l_va;
  pub const l_e = cm.l_e;
  pub const l_region = cm.l_region;
@@ -82,7 +126,17 @@
 
  pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
      return cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
-@@ -490,7 +501,8 @@
+@@ -323,7 +343,8 @@
+ }
+
+ pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {
+-    mem.beginRegion(e, cpu, rg, use);
++    // prologue planned memory before allocating inputs.
++    _ = use;
+     alu.beginRegion(e, cpu, rg);
+ }
+
+@@ -490,7 +511,8 @@
  /// emitted (up to the highest local it uses, `Emit.top`; a group may be
  /// empty).
  pub fn locals(e: *Emit, region: bool) void {
@@ -92,9 +146,110 @@
      e.op(if (e.simd) 0x04 else 0x01);
      e.x.locals_at = e.reserve();
      e.op(W.i64_t);
+@@ -581,10 +603,33 @@
+     if ((use.flags_read or use.flags_write) and !kill.flags) load(e, W.i64_load32_u, 2, O.nzcv_slot, cm.l_nzcv);
+ }
+
++const inputs = @import("../compiler/region_inputs.zig");
++
++/// Each entry, including a direct checked link, lands before these loads.
++/// A local loop can jump over them because the values are read-only.
++pub fn memberInputs(e: *Emit, rg: *const jc.Region, m: usize) void {
++    if (e.v2 or rg.inputs.private == 0) return;
++    var mask = rg.inputs.reads[m];
++    while (mask != 0) : (mask &= mask - 1) {
++        const s: u8 = @ctz(mask);
++        load(e, W.i64_load, 3, s, cm.local(s));
++    }
++}
++
+ pub fn prologue(e: *Emit, use: Use) void {
+     var kill: EntryKills = .{};
+     if (!e.v2) {
+         if (e.rg) |rg| {
++            const repeats = mem.beginRegion(e, rg.cpu, rg, use);
++            if (@import("kwemu_options").proven_ir) {
++                const reads = rg.inputs.reads[0..rg.n];
++                const keep = inputs.pinned(reads, repeats);
++                rg.inputs.private = inputs.partition(reads, use.write | keep);
++                if (rg.inputs.private != 0) {
++                    const map = &e.emission.?.map;
++                    inputs.assign(reads, map.slots[cm.local(0)..][0..32], &map.next);
++                }
++            }
+             kill = .{ .x = std.math.maxInt(u32), .flags = true };
+             for (0..rg.n) |m| {
+                 const all = ops(rg.cpu, rg.block(m));
+@@ -595,6 +640,7 @@
+                 kill.flags = kill.flags and mk.flags;
+                 if (kill.x == 0 and !kill.flags) break;
+             }
++            kill.x |= rg.inputs.private;
+         } else {
+             kill = memberKills(e.x.member);
+         }
+@@ -662,6 +708,8 @@
+     _ = bits;
+     _ = mem;
+     _ = branch;
++    _ = templates;
++    _ = @import("../compiler/proven.zig");
+ }
+
+ test "a64 jit: every op kind has one family" {
 --- a/src/a64/jit/bits.zig
 +++ b/src/a64/jit/bits.zig
-@@ -524,6 +524,23 @@
+@@ -55,6 +55,7 @@
+ }
+ fn mask(e: *Emit, m: u64) void {
+     if (m == ones) return;
++    if (@import("kwemu_options").selective_ir and m == 0xffff_ffff) return cm.narrow(e);
+     e.k64(m);
+     e.op(W.i64_and);
+ }
+@@ -146,6 +147,12 @@
+     e.op(W.i64_sub);
+ }
+
++// MUL, SMULL and UMULL have a zero addend. MNEG and its long forms
++// still need the zero on the left of the subtraction.
++fn needsAccumulator(o: Op) bool {
++    return !@import("kwemu_options").selective_ir or o.d != ops.zr or o.e != 0;
++}
++
+ pub fn emit(e: *Emit, o: Op, at: At) void {
+     _ = at;
+     switch (o.h) {
+@@ -220,22 +227,24 @@
+             cm.set(e, o.a);
+         },
+         .madd => { // d + b * c or d - b * c (e: SUB), & (~0 >> f)
+-            cm.get(e, o.d);
++            const accumulate = needsAccumulator(o);
++            if (accumulate) cm.get(e, o.d);
+             cm.get(e, o.b);
+             cm.get(e, o.c);
+             e.op(W.i64_mul);
+-            e.op(if (o.e != 0) W.i64_sub else W.i64_add);
++            if (accumulate) e.op(if (o.e != 0) W.i64_sub else W.i64_add);
+             mask(e, ones >> @intCast(o.f));
+             cm.set(e, o.a);
+         },
+         .maddl => { // d +- ext(b) * ext(c): f = 1 sign, 0 zero extension of the low halves
+-            cm.get(e, o.d);
++            const accumulate = needsAccumulator(o);
++            if (accumulate) cm.get(e, o.d);
+             for ([_]u8{ o.b, o.c }) |s| {
+                 lo32(e, s);
+                 e.op(if (o.f != 0) W.i64_ext_s else W.i64_ext_u);
+             }
+             e.op(W.i64_mul);
+-            e.op(if (o.e != 0) W.i64_sub else W.i64_add);
++            if (accumulate) e.op(if (o.e != 0) W.i64_sub else W.i64_add);
+             cm.set(e, o.a);
+         },
+         .umulh, .smulh => {
+@@ -524,6 +533,23 @@
      }
  }
 
@@ -118,7 +273,7 @@
  test "a64 jit bits: high multiply with and without wide Wasm instructions" {
      if (!jc.enabled) return error.SkipZigTest;
      const t = std.testing;
-@@ -578,8 +595,8 @@
+@@ -578,8 +604,8 @@
          try t.expectEqual(handbacks, st.handbacks);
          // Both members share one module. Match each op through its local.set and drop.
          const wasm = st.buf[0..st.max_bytes];
@@ -140,18 +295,518 @@
                  if ((u.read | u.write) >> ops.sp & 1 != 0) cm.get(e, ops.sp) else {
                      e.get(jc.l_x);
                      e.addr();
+@@ -335,6 +335,9 @@
+ /// Whether block `tb` starts immediately after a BL or BLR (a plausible RET
+ /// return site). Page-start blocks (offset 0) return true conservatively.
+ fn isCallReturnSite(tb: *const Block) bool {
++    // A producer must not specialize a shared template on an unrelated
++    // guest mapping. targetIf still checks each candidate's exact PC.
++    if (@import("kwemu_options").multicore) return true;
+     if (tb.pc & 0xfff == 0) return true;
+     const prev = kwemu.Cpu.hostRead(u32, tb.host - 4);
+     return (prev & 0xfc00_0000 == 0x9400_0000) or (prev & 0xffff_fc1f == 0xd63f_0000);
+@@ -1034,3 +1037,12 @@
+         try tt.expectEqual(@as(u64, 0), m.cpu.priv.jit.handbacks);
+     }
+ }
++
++test "a64 jit optimizing compiler: multicore RET prediction uses no guest mapping" {
++    if (!@import("kwemu_options").multicore) return error.SkipZigTest;
++    var b: Block = undefined;
++    b.pc = 0x10004;
++    // A non-page-start target with no valid predecessor host address.
++    b.host = 0;
++    try @import("std").testing.expect(isCallReturnSite(&b));
++}
+--- a/src/a64/jit/mem.zig
++++ b/src/a64/jit/mem.zig
+@@ -40,6 +40,8 @@
+ const Emit = jit.Emit;
+ const At = jit.At;
+ const W = jc.W;
++const regions = @import("../compiler/region_inputs.zig");
++const region_reuse = @import("kwemu_options").proven_ir;
+
+ pub const kinds = [_]ops.H{
+     .ldr8_i,  .ldr16_i, .ldr32_i, .ldr64_i, .ldr8_w,  .ldr16_w, .ldr32_w, .ldr64_w, .ldr8_r,  .ldr16_r,
+@@ -108,6 +110,7 @@
+     is_const: bool = false,
+     is_write: bool = false,
+     reg: u8 = 0, // 0..31 when !is_const
++    index: IndexTerm = .{},
+     span: u16 = 0,
+     min_off: i64 = 0, // or const_page << 12 when is_const
+ };
+@@ -125,7 +128,7 @@
+     /// Bit m: member m (0: a module's only block) shares no TLB check over
+     /// more than one access's bytes (`jc.spanHandBack`).
+     narrow: u16 = 0,
+-    rg_in_loop: u16 = 0, // bit m = member m is in a region CFG loop
++    rg_eligible: u16 = 0, // members eligible for a region-wide guarded address
+     // Self-loop page windows (set by loopPreheader, read by loopHead)
+     iv: [max_iv]IvGroup = @splat(.{}),
+     n_iv: u8 = 0,
+@@ -366,6 +369,8 @@
+             if (h.is_const) {
+                 e.k64(@bitCast(h.min_off));
+                 e.set(cm.l_va);
++            } else if (h.index.slot != ops.zr) {
++                h.index.address(e, h.reg, h.min_off);
+             } else {
+                 vaImm(e, h.reg, @bitCast(h.min_off));
+             }
+@@ -683,9 +688,81 @@
+     return true;
+ }
+
++/// Resolve an integer register offset only from this member's proven
++/// values. Mirror vaReg exactly, including arithmetic shift and W masking.
++/// The original op still runs on hand-back. A generic call clears syms.
++fn resolveIndex(o: Op, mi: MemDesc, syms: *const [32]SymVal) MemDesc {
++    if (!@import("kwemu_options").proven_ir or !mi.is_reg) return mi;
++    switch (o.h) {
++        .ldr8_r, .ldr16_r, .ldr32_r, .ldr64_r, .str8_r, .str16_r, .str32_r, .str64_r => {},
++        else => return mi,
++    }
++    const value: u64 = if (o.c == ops.zr) 0 else if (o.c < 32 and syms[o.c].kind == .constant) syms[o.c].val else return mi;
++    const shifted: i64 = @bitCast(value << @truncate(o.e));
++    const offset: u64 = @bitCast(shifted >> @truncate(o.f));
++    var known = mi;
++    known.off = @bitCast(offset & o.imm);
++    known.is_reg = false;
++    return known;
++}
++
+ fn inSymRange(x: i64) bool {
+     return x >= -max_sym_off and x <= max_sym_off;
+ }
++
++/// Key for base + extend(index) << shift + offset. XZR denotes no index.
++/// Only integer register-offset encodings have this particular layout.
++/// Keep the key in existing padding so the 8 KiB emitter bound is unchanged.
++const IndexTerm = packed struct(u16) {
++    slot: u6 = ops.zr,
++    extension: enum(u2) { lsl, uxtw, sxtw } = .lsl,
++    shift: u2 = 0,
++    reserved: u6 = 0,
++
++    fn key(x: IndexTerm) u16 {
++        return @bitCast(x);
++    }
++
++    fn derive(o: Op, mi: MemDesc, syms: *const [32]SymVal) ?IndexTerm {
++        if (!mi.is_reg) return .{};
++        if (!region_reuse or o.c >= 32) return null;
++        switch (o.h) {
++            .ldr8_r, .ldr16_r, .ldr32_r, .ldr64_r, .str8_r, .str16_r, .str32_r, .str64_r => {},
++            else => return null,
++        }
++        const x = syms[o.c];
++        // A copy is transparent. Even a small offset before a W extension
++        // could wrap, so never commute it with the extension.
++        if (x.kind != .reg_off or x.root >= 32 or x.off != 0) return null;
++        const slot: u6 = @intCast(x.root);
++        const full = std.math.maxInt(u64);
++        if (o.e <= 3 and o.f == 0 and o.imm == full) return .{ .slot = slot, .shift = @intCast(o.e) };
++        if (o.e != 32 or o.f < 29 or o.f > 32) return null;
++        const shift: u2 = @intCast(32 - o.f);
++        if (o.imm == full) return .{ .slot = slot, .extension = .sxtw, .shift = shift };
++        if (o.imm == @as(u64, 0xffff_ffff) << shift) return .{ .slot = slot, .extension = .uxtw, .shift = shift };
++        return null;
++    }
++
++    fn address(x: IndexTerm, e: *Emit, base: u8, off: i64) void {
++        cm.get(e, base);
++        cm.get(e, x.slot);
++        if (x.extension != .lsl) {
++            e.op(W.i32_wrap);
++            e.op(if (x.extension == .sxtw) W.i64_ext_s else W.i64_ext_u);
++        }
++        if (x.shift != 0) {
++            e.k64(x.shift);
++            e.op(W.i64_shl);
++        }
++        e.op(W.i64_add);
++        if (off != 0) {
++            e.k64(@bitCast(off));
++            e.op(W.i64_add);
++        }
++        e.set(cm.l_va);
++    }
++};
+
+ fn stepSym(syms: *[32]SymVal, o: Op, next_id: *u16) void {
+     switch (o.h) {
+@@ -807,12 +884,13 @@
+
+ /// A region-invariant base register's accesses (`beginRegion`).
+ const Cand = struct {
+-    valid: bool = false,
+     is_write: bool = false,
+     reg: u8 = 0,
++    index: IndexTerm = .{},
++    members: u16 = 0,
+     min_off: i64 = 0,
+     max_off: i64 = 0,
+-    hits: u16 = 0,
++    hits: u16 = 0, // zero for an unused or already selected candidate
+ };
+
+ /// A self-loop-invariant base's accesses (`loopPreheader`).
+@@ -869,15 +947,15 @@
+     return e.x.mem.narrow >> @intCast(m) & 1 != 0;
+ }
+
+-/// Region-level loop-invariant TLB hoisting planner (called once before
+-/// `emitMembers` for v1 regions). Finds up to 4 region-invariant base registers
+-/// (never written anywhere in the region, with no generic calls in the region)
+-/// accessed inside region CFG loops, and allocates `l_hoist + 0..3` slots for them.
+-pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: Use) void {
++/// Allocate up to four guarded region-invariant addresses in a v1 region.
++/// A check is lazy at the first access from any entry. No predecessor
++/// facts or speculative guest loads are needed. Return the multi-member
++/// cycles for the register allocator to avoid a second graph traversal.
++pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: Use) u16 {
+     e.x.mem.n_rg_hoist = 0;
+-    e.x.mem.rg_in_loop = 0;
++    e.x.mem.rg_eligible = 0;
+     const n_m = rg.n;
+-    if (n_m < 2 or n_m > jc.max_members) return;
++    if (n_m < 2 or n_m > jc.max_members) return 0;
+
+     // Step 1: Build region CFG reachability & verify no generic call exists in region.
+     var succ: [jc.max_members]u32 = @splat(0);
+@@ -887,7 +965,7 @@
+         var u: usize = 0;
+         while (u < all.len and jit.supported(all[u])) u += 1;
+         for (all[0..u]) |op| {
+-            if (isGenericCall(e, op)) return; // conservative: skip region hoisting if any generic call
++            if (isGenericCall(e, op)) return 0; // conservative: skip region hoisting if any generic call
+             switch (op.h) {
+                 .bcond_x, .cbz_x, .tbz_x, .b, .bl, .goto => {
+                     if (rg.memberAt(op.imm)) |t| succ[m] |= @as(u32, 1) << @intCast(t);
+@@ -917,17 +995,21 @@
+             in_loop_mask |= @as(u16, 1) << @intCast(m);
+         }
+     }
+-    if (in_loop_mask == 0) return;
+-    e.x.mem.rg_in_loop = in_loop_mask;
+-
+-    // Step 2: Scan loop members for accesses via region-invariant registers (never written in region).
++    if (!region_reuse and in_loop_mask == 0) return 0;
++    // Keep every slot available to loops when there is a cycle. In a
++    // straight-line region require reuse between reachable members below.
++    const eligible = if (in_loop_mask != 0) in_loop_mask else @as(u16, @truncate((@as(u32, 1) << @intCast(n_m)) - 1));
++    e.x.mem.rg_eligible = eligible;
++
++    // Step 2: Both address terms must remain invariant throughout the region.
+     // Keep R and W separate so a read never suffers a spurious write-TLB miss.
+     const cands = &e.x.mem.tmp.region.cands;
+     cands.* = @splat(.{});
+     var n_cand: usize = 0;
+
+     for (0..n_m) |m| {
+-        if (in_loop_mask & (@as(u16, 1) << @intCast(m)) == 0 or narrow(e, m)) continue;
++        const member = @as(u16, 1) << @intCast(m);
++        if (eligible & member == 0 or narrow(e, m)) continue;
+         const blk = rg.block(m);
+         const all = jit.ops(cpu, blk);
+         var u: usize = 0;
+@@ -938,10 +1020,14 @@
+         for (0..32) |r| syms[r] = .{ .kind = .reg_off, .root = @intCast(r), .off = 0 };
+         var next_id: u16 = 32;
+         for (all[0..lim]) |op| {
+-            if (memDesc(op)) |mi| {
+-                if (!mi.is_reg and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
++            if (memDesc(op)) |raw| {
++                const mi = if (region_reuse) resolveIndex(op, raw, syms) else raw;
++                const index = IndexTerm.derive(op, mi, syms);
++                if (index != null and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
+                     const sv = syms[mi.base];
+-                    if (sv.kind == .reg_off and sv.root < 32 and (region_use.write & (@as(u32, 1) << @intCast(sv.root))) == 0 and inSymRange(mi.off)) {
++                    if (sv.kind == .reg_off and sv.root < 32 and inSymRange(mi.off) and
++                        region_use.write & (cm.xbit(@intCast(sv.root)) | cm.xbit(index.?.slot)) == 0)
++                    {
+                         const eff = sv.off + mi.off;
+                         if (inSymRange(eff)) {
+                             const end_off = eff + @as(i64, mi.size) - 1;
+@@ -949,13 +1035,14 @@
+                             var found = false;
+                             for (0..n_cand) |ci| {
+                                 const c = &cands[ci];
+-                                if (c.reg == reg and c.is_write == mi.is_write) {
++                                if (c.reg == reg and c.index.key() == index.?.key() and c.is_write == mi.is_write) {
+                                     const lo = @min(c.min_off, eff);
+                                     const hi = @max(c.max_off, end_off);
+                                     if (hi - lo <= max_span_hoist) {
+                                         c.min_off = lo;
+                                         c.max_off = hi;
+                                         c.hits += 1;
++                                        c.members |= member;
+                                         found = true;
+                                         break;
+                                     }
+@@ -963,9 +1050,10 @@
+                             }
+                             if (!found and n_cand < cands.len) {
+                                 cands[n_cand] = .{
+-                                    .valid = true,
+                                     .is_write = mi.is_write,
+                                     .reg = reg,
++                                    .index = index.?,
++                                    .members = member,
+                                     .min_off = eff,
+                                     .max_off = end_off,
+                                     .hits = 1,
+@@ -980,27 +1068,38 @@
+         }
+     }
+
++    // Multiple hits within one acyclic member already use the cheaper
++    // intra-member planner. Likewise two mutually exclusive arms cannot
++    // reuse one another's check.
++    if (region_reuse and in_loop_mask == 0) {
++        for (cands[0..n_cand]) |*c| {
++            if (c.hits < 2 or !regions.connected(reach[0..n_m], c.members)) c.hits = 0;
++        }
++    }
++
+     // Pick up to n_hoist_slots candidates with highest hit count
+     var picked: usize = 0;
+     while (picked < n_hoist_slots) {
+         var best: ?usize = null;
+         for (0..n_cand) |ci| {
+-            if (!cands[ci].valid) continue;
++            if (cands[ci].hits == 0) continue;
+             if (best == null or cands[ci].hits > cands[best.?].hits) best = ci;
+         }
+         const bi = best orelse break;
+         const c = cands[bi];
+-        cands[bi].valid = false;
++        cands[bi].hits = 0;
+         e.x.mem.rg_hoist[picked] = .{
+             .is_const = false,
+             .is_write = c.is_write,
+             .reg = c.reg,
++            .index = c.index,
+             .span = @intCast(c.max_off - c.min_off),
+             .min_off = c.min_off,
+         };
+         picked += 1;
+     }
+     e.x.mem.n_rg_hoist = @intCast(picked);
++    return if (region_reuse and in_loop_mask != 0) regions.reentered(reach[0..n_m]) else 0;
+ }
+
+ /// Self-loop preheader TLB hoisting: called right BEFORE `e.open(W.loop, W.void_t)`
+@@ -1580,7 +1679,7 @@
+     const use_rg_hoist = blk: {
+         if (ext.n_rg_hoist == 0 or own) break :blk false;
+         const rg = e.rg orelse break :blk false;
+-        break :blk (ext.rg_in_loop & (@as(u16, 1) << @intCast(rg.cur))) != 0;
++        break :blk (ext.rg_eligible & (@as(u16, 1) << @intCast(rg.cur))) != 0;
+     };
+     var rg_hoist_seen: u8 = 0; // bit s = slot s already emitted rg_hoist_head in this member
+     var eff_skip: u64 = skip_mask;
+@@ -1606,10 +1705,12 @@
+             continue;
+         }
+         if ((eff_skip & (@as(u64, 1) << @intCast(k))) == 0) {
+-            if (memDesc(op)) |mi| {
+-                // First check if claimed by a region-level loop-invariant hoist slot
++            if (memDesc(op)) |raw| {
++                const mi = resolveIndex(op, raw, syms);
++                // A region slot also has to match the exact index transform.
+                 var claimed_rg = false;
+-                if (use_rg_hoist and !mi.is_reg and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
++                const index = if (use_rg_hoist) IndexTerm.derive(op, mi, syms) else null;
++                if (index != null and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
+                     const sv = syms[mi.base];
+                     if (sv.kind == .reg_off and sv.root < 32 and inSymRange(mi.off)) {
+                         const eff = sv.off + mi.off;
+@@ -1617,7 +1718,7 @@
+                             const end_off = eff + @as(i64, mi.size) - 1;
+                             for (0..ext.n_rg_hoist) |s| {
+                                 const h = ext.rg_hoist[s];
+-                                if (!h.is_const and h.reg == sv.root and (h.is_write == mi.is_write or (h.is_write and !mi.is_write))) {
++                                if (!h.is_const and h.reg == sv.root and h.index.key() == index.?.key() and (h.is_write == mi.is_write or (h.is_write and !mi.is_write))) {
+                                     if (eff >= h.min_off and end_off <= h.min_off + @as(i64, h.span)) {
+                                         const sbit = @as(u8, 1) << @intCast(s);
+                                         const is_first = (rg_hoist_seen & sbit) == 0;
+@@ -2490,3 +2591,128 @@
+         try kt.kind(.ldr64_r, genIvMixed, .{ .words = 1, .rounds = 400, .budget = 300_000, .seed = seed, .warm_tlb = seed & 1 == 0, .rwx_code = seed % 3 == 0, .translated = false });
+     }
+ }
++
++test "a64 jit optimizing compiler: constant register offsets share a guarded range only while proven" {
++    // The full planner uses JIT-only CPU state for generic-call barriers.
++    // The native reference build tests index arithmetic separately.
++    if (!jc.enabled or !@import("kwemu_options").proven_ir) return error.SkipZigTest;
++    const t = std.testing;
++    const buf = try t.allocator.create([jc.buf_size]u8);
++    defer t.allocator.destroy(buf);
++    var e: Emit = .{ .buf = buf, .mem32 = false };
++    const base: Op = .{ .h = .ldr64_i, .a = 3, .b = 1 };
++    const idx: Op = .{ .h = .movi, .a = 2, .imm = 2 };
++    const scaled: Op = .{ .h = .str64_r, .a = 4, .b = 1, .c = 2, .e = 3, .imm = ~@as(u64, 0) };
++    planMember(&e, &.{ idx, base, scaled }, 0);
++    const m = &e.x.mem;
++    try t.expect(m.plan[1].mode == .head and m.plan[1].is_write);
++    try t.expect(m.plan[2].mode == .use and m.plan[2].delta == 16);
++    try t.expectEqual(@as(u16, 23), m.head_span[0]);
++    planMember(&e, &.{ base, scaled }, 0);
++    try t.expect(m.plan[1].mode == .normal);
++    var overwrite = base;
++    overwrite.a = idx.a;
++    planMember(&e, &.{ idx, overwrite, scaled }, 0);
++    try t.expect(m.plan[2].mode == .normal);
++    var neg = idx;
++    neg.imm = 0xffffffff;
++    var signed = scaled;
++    signed.e = 32;
++    signed.f = 29;
++    planMember(&e, &.{ neg, signed, base }, 0);
++    try t.expect(m.plan[1].mode == .head and m.plan[2].delta == 8);
++    try t.expectEqual(@as(i64, -8), m.head_lo[0]);
++    var zero = scaled;
++    zero.c = ops.zr;
++    planMember(&e, &.{ zero, base }, 0);
++    try t.expect(m.plan[1].mode == .use and m.plan[1].delta == 0);
++    var masked = scaled;
++    masked.imm = 0x7;
++    planMember(&e, &.{ idx, base, masked }, 0);
++    try t.expect(m.plan[2].mode == .use and m.plan[2].delta == 0);
++}
++
++test "a64 jit optimizing compiler: preserve decoded sign extension and reject unknown index" {
++    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
++    const t = std.testing;
++    const op: Op = .{ .h = .ldr64_r, .a = 3, .b = 1, .c = 2, .e = 32, .f = 29, .imm = ~@as(u64, 0) };
++    const mi = memDesc(op).?;
++    var syms: [32]SymVal = undefined;
++    syms[2] = .{ .kind = .reg_off, .root = 2, .off = 0 };
++    try t.expect(resolveIndex(op, mi, &syms).is_reg);
++    syms[2] = .{ .kind = .constant, .val = 0x7fff_ffff_ffff_ffff };
++    const idx = resolveIndex(op, mi, &syms);
++    try t.expect(!idx.is_reg);
++    try t.expectEqual(@as(i64, -8), idx.off);
++    var masked = op;
++    masked.imm = 0xffff;
++    try t.expectEqual(@as(i64, 65528), resolveIndex(masked, mi, &syms).off);
++}
++
++test "a64 jit optimizing compiler: region addresses require an invariant expression on a reachable edge" {
++    if (!jc.enabled or jc.max_members < 2) return error.SkipZigTest;
++    const t = std.testing;
++    var m = try @import("../machine.zig").Machine.init(t.allocator);
++    defer m.deinit();
++    const cpu = m.cpu;
++    var rg = jc.Region{ .cpu = cpu, .n = 2 };
++    for (0..2) |i| {
++        rg.idx[i] = @intCast(i);
++        const b = &cpu.blocks()[i];
++        b.* = std.mem.zeroes(kwemu.Block);
++        b.pc = (i + 1) * 0x10000;
++        b.end_pc = b.pc + 12;
++        b.op = @intCast(3 * i);
++        b.n = 3;
++        b.ninsn = 3;
++    }
++    const code = cpu.opArena(Op)[0..6];
++    code[0] = ops.decode(0x9100_210b, 0).op(); // ADD X11,X8,#8
++    code[1] = ops.decode(0xf869_7962, 0).op(); // LDR X2,[X11,X9,LSL #3]
++    code[2] = .{ .h = .b, .imm = 0x20000 };
++    code[3] = ops.decode(0xf869_7903, 0).op(); // LDR X3,[X8,X9,LSL #3]
++    code[4] = ops.decode(0xf869_7904, 0).op();
++    code[5] = .{ .h = .b, .imm = 0x30000 };
++    const buf = try t.allocator.create([jc.buf_size]u8);
++    defer t.allocator.destroy(buf);
++    var e = Emit{ .buf = buf, .mem32 = false, .rg = &rg, .table = true };
++    const ext = &e.x.mem;
++    try t.expectEqual(0, beginRegion(&e, cpu, &rg, jit.blockUse(code)));
++    if (!region_reuse) {
++        try t.expectEqual(0, ext.n_rg_hoist);
++        return;
++    }
++    try t.expectEqual(1, ext.n_rg_hoist);
++    try t.expectEqual(9, ext.rg_hoist[0].index.slot);
++    try t.expectEqual(3, ext.rg_hoist[0].index.shift);
++    try t.expectEqual(15, ext.rg_hoist[0].span);
++    beginMember(&e, code[0..3]);
++    try t.expect(ext.plan[1].mode == .rg_hoist_head and ext.plan[1].delta == 8);
++    rg.cur = 1;
++    beginMember(&e, code[3..6]);
++    try t.expect(ext.plan[0].mode == .rg_hoist_head and ext.plan[0].delta == 0);
++    try t.expect(ext.plan[1].mode == .rg_hoist_use and ext.plan[1].delta == 0);
++    code[5].imm = 0x10000;
++    try t.expectEqual(3, beginRegion(&e, cpu, &rg, jit.blockUse(code)));
++    code[5].imm = 0x30000;
++    // Same register numbers, different UXTW/SXTW transforms.
++    code[1] = ops.decode(0xf869_5962, 0).op();
++    code[3] = ops.decode(0xf869_d903, 0).op();
++    code[4] = code[3];
++    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
++    try t.expectEqual(0, ext.n_rg_hoist);
++    code[1] = ops.decode(0xf869_d962, 0).op();
++    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
++    try t.expectEqual(1, ext.n_rg_hoist);
++    // A write to the index in either member or a call to an opaque
++    // helper must veto reuse, even if it follows both accesses.
++    code[4] = ops.decode(0x9100_0529, 0).op(); // ADD X9,X9,#1
++    _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
++    try t.expectEqual(0, ext.n_rg_hoist);
++    if (jc.table_ok) {
++        code[4] = ops.generic(0xd53b_e040, 0, false).op(); // MRS X0,CNTVCT_EL0
++        try t.expect(isGenericCall(&e, code[4]));
++        _ = beginRegion(&e, cpu, &rg, jit.blockUse(code));
++        try t.expectEqual(0, ext.n_rg_hoist);
++    }
++}
 --- a/src/emu/jitcore.zig
 +++ b/src/emu/jitcore.zig
-@@ -64,6 +64,8 @@
+@@ -35,6 +35,9 @@
+ //!       2^`max_cost_shift` (`costShift`; 1 = the built-in one again). flags
+ //!       bit 0 (`compile_warm`): f(x, 0, irqp, jl) returns 0 at once, so the
+ //!       host may call it to make a lazy engine compile f inside the call.
++//!       In the opt-in shared build, bits 1..5 additionally indicate a
++//!       template hit, foreign CPU, region, busy fallback or publication.
++//!       The binder must still install and own a local module as usual.
+ //!   kw_host_jit_free(slot: u32)
+ //!       Put the slot's original function back and drop the module.
+ //!
+@@ -64,6 +67,8 @@
  const std = @import("std");
  const builtin = @import("builtin");
  const options = @import("kwemu_options");
-+const short_encoding = options.proven_ir;
-+const forward_locals = options.proven_ir;
++const forward_locals = options.proven_ir or options.selective_ir or options.compact_a64;
++const short_encoding = forward_locals;
  const kwemu = @import("kwemu.zig");
  const core = @import("../cpu/core.zig");
  const Cpu = kwemu.Cpu;
-@@ -1684,8 +1686,29 @@
+@@ -1549,6 +1554,13 @@
+ /// [0] is the block that got hot) and its emission state.
+ pub const Region = struct {
+     cpu: *Cpu,
++    inputs: struct {
++        reads: [max_members]u32 = undefined,
++        private: u32 = 0,
++    } = .{},
++    // Byte offsets in v1 before local tenure. Version 2 uses exact indices.
++    sites: if (options.multicore) [max_members]Sites else void = undefined,
++    replaced: bool = false,
+     n: usize = 0,
+     idx: [max_members]u32 = undefined,
+     /// Member being emitted, and number of members in the current `emitMembersOf` list.
+@@ -1564,6 +1576,8 @@
+     /// Byte offset in `State.buf` of each member's 5-byte padded `b.op`
+     /// i32.const in `checkedEntry`, patched after `tenure` succeeds.
+     op_patch: [max_members]usize = undefined,
++
++    pub const Sites = struct { index: u16, op: u16, generation: u16 };
+
+     pub fn block(rg: *const Region, m: usize) *const Block {
+         return &rg.cpu.blocks()[rg.idx[m]];
+@@ -1684,8 +1698,29 @@
      return struct {
          const Op = I.Op;
          const Use = I.Use;
@@ -181,7 +836,7 @@
              buf: *[buf_size]u8,
              pos: usize = 0,
              ok: bool = true,
-@@ -1697,9 +1720,8 @@
+@@ -1697,9 +1732,8 @@
              /// The engine compiles SIMD (cap_simd).
              simd: bool = false,
              wide_mul: bool = false,
@@ -193,7 +848,7 @@
              /// Open blocks/loops/ifs; the exit block is the outermost.
              nest: u32 = 0,
              /// Highest local index the code got, set or teed so far (an ISA
-@@ -1745,6 +1767,33 @@
+@@ -1745,6 +1779,33 @@
                  };
              }
 
@@ -227,7 +882,7 @@
              pub fn op(e: *Emit, b: u8) void {
                  if (e.pos < buf_size) {
                      e.buf[e.pos] = b;
-@@ -1752,7 +1801,12 @@
+@@ -1752,7 +1813,12 @@
                  } else e.ok = false;
              }
              pub fn ops(e: *Emit, bs: []const u8) void {
@@ -241,7 +896,7 @@
              }
              pub fn uleb(e: *Emit, v0: u64) void {
                  var v = v0;
-@@ -1802,8 +1856,12 @@
+@@ -1802,8 +1868,12 @@
                  return @alignCast(@fieldParentPtr("priv", priv));
              }
              pub fn k64(e: *Emit, v: u64) void {
@@ -256,7 +911,7 @@
              }
              /// A SIMD instruction (prefix 0xfd, opcode as a u32 LEB).
              pub fn vop(e: *Emit, code: u32) void {
-@@ -1816,23 +1874,43 @@
+@@ -1816,23 +1886,43 @@
                  e.op(lane);
              }
              pub fn k32(e: *Emit, v: i32) void {
@@ -314,7 +969,7 @@
              }
              pub fn kf(e: *Emit, v: f64) void {
                  e.op(W.f64_const);
-@@ -1863,9 +1941,12 @@
+@@ -1863,9 +1953,12 @@
                  if (e.mem32) e.op(W.i32_wrap);
              }
              pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
@@ -330,7 +985,18 @@
              }
              /// Push *irqp (the CPU's word of pending interrupts). With a shared
              /// memory another CPU sets it (an IPI: a TLB shootdown waits for the
-@@ -2260,7 +2341,7 @@
+@@ -2029,6 +2122,10 @@
+             /// a register of its own. A module runs only on the CPU it was
+             /// emitted for (kwemu.md, Per-CPU code).
+             fn cpuInOffset(e: *const Emit) bool {
++                // In shared templates TLB loads must use l_cpu, never an
++                // address from the producer. Keep upstream's normal fast
++                // path in every other build.
++                if (options.multicore and e.shared) return false;
+                 return @intFromPtr(e.cpu()) + @max(tlb_r_off, tlb_w_off) + 8 < 1 << 31;
+             }
+             /// The offset immediate of the loads from the TLB at `tlb_off`,
+@@ -2260,7 +2357,7 @@
                  e.statCx(Cx.v2_xfer);
                  e.site = 2;
                  I.sync(e);
@@ -339,7 +1005,72 @@
                  // The member t's function names if its checked entry stops.
                  e.curV2(rg);
                  if (!e.tail) {
-@@ -3094,6 +3175,9 @@
+@@ -2667,6 +2764,8 @@
+             // emit buffer: avoids evicting live tenured blocks for members that
+             // overflow and are dropped. Each member's `checkedEntry` reserves a
+             // 5-byte i32.const for its op number, patched once tenured.
++            const sharing = options.multicore and @hasDecl(I, "templates");
++            var flags: u32 = compile_warm;
+             var closed = false;
+             var limit: usize = b.n;
+             var len: usize = 0;
+@@ -2676,7 +2775,17 @@
+                     var work_rg = rg.*;
+                     if (work_rg.n > 1) orderRegionRpo(cpu, &work_rg);
+                     const b0 = if (work_rg.n > 1) work_rg.block(0) else b;
+-                    if (emitModuleClosed(cpu, b0, if (work_rg.n > 1) &work_rg else null, &limit, closed)) |n| {
++                    const members = if (work_rg.n > 1) &work_rg else null;
++                    if (if (sharing)
++                        coordinated(cpu, b0, members, &limit, closed, hot and !rg.replaced, &flags)
++                    else
++                        emitModuleClosed(cpu, b0, members, &limit, closed)) |n|
++                    {
++                        if (sharing and n == 0) {
++                            // A busy cell can defer at most one contender once.
++                            b.jx.st = 1;
++                            return;
++                        }
+                         if (work_rg.n > 1) {
+                             rg.idx = work_rg.idx;
+                             rg.op_patch = work_rg.op_patch;
+@@ -2754,7 +2863,7 @@
+             // What a region's size decides (`noteHot`) is its code: the branch
+             // hints, which an engine may skip, do not count.
+             pool(cpu)[i].size = @intCast(len - @as(*const Emit, @ptrCast(&cpu.priv.emit)).hint_len);
+-            const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm);
++            const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), flags);
+             if (r < 0) {
+                 if (grow) |g| {
+                     pool(cpu)[g].page |= page_closed;
+@@ -3075,6 +3184,27 @@
+             return e;
+         }
+
++        fn coordinated(cpu: *Cpu, b: *const Block, rg: ?*Region, limit: *usize, closed: bool, may_defer: bool, flags: *u32) Error!usize {
++            flags.* = compile_warm;
++            if (cpu.priv.jit.caps & cap_shared == 0) return emitModuleClosed(cpu, b, rg, limit, closed);
++            // The upstream self-loop planner learns trip counts and IV windows
++            // as it emits. Let it keep those side effects and its own guards.
++            for (0..if (rg) |r| r.n else 1) |m| {
++                const member = if (rg) |r| r.block(m) else b;
++                const all = I.ops(cpu, member);
++                if (all.len == 0 or I.selfLoop(all[all.len - 1], member))
++                    return emitModuleClosed(cpu, b, rg, limit, closed);
++            }
++            // Recompute FP metadata locally, including hold time. No self-loop
++            // means no IV sites. Never inherit either from an earlier compile.
++            const st = &cpu.priv.jit;
++            st.fp_emit_level = 0;
++            st.fp_emit_can = false;
++            st.fp_emit_hold = 0;
++            I.fpBegin(newEmit(cpu, rg), cpu, b, rg);
++            return I.templates.translate(cpu, b, rg, limit, closed, may_defer, flags, emitModuleClosed);
++        }
++
+         fn emitModuleClosed(cpu: *Cpu, b: *const Block, rg: ?*Region, limit: *usize, closed: bool) Error!usize {
+             const all = I.ops(cpu, b);
+             var u: usize = 0;
+@@ -3094,6 +3224,9 @@
              const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
              const e = newEmit(cpu, rg);
@@ -349,7 +1080,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, b, rg);
              if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
              // b's per-member state (a region's members set their own).
-@@ -3154,7 +3238,7 @@
+@@ -3154,7 +3287,7 @@
              e.op(W.@"return");
              e.close();
 
@@ -358,7 +1089,7 @@
              I.prologue(e, use);
              e.open(W.block, W.void_t); // exit
              if (rg) |r| {
-@@ -3167,11 +3251,7 @@
+@@ -3167,11 +3300,7 @@
                      e.open(W.loop, W.void_t);
                      if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
                  }
@@ -371,7 +1102,23 @@
                  if (!full) e.handBack(u, pc);
                  if (self_loop) e.close();
              }
-@@ -3265,6 +3345,9 @@
+@@ -3198,8 +3327,14 @@
+             if (!e.ok) return error.Overflow;
+             const moved = e.hintSection(code_at);
+             // `install` patches the members' op numbers in afterwards.
+-            if (rg) |r| for (r.op_patch[0..r.n]) |*at| {
++            if (rg) |r| for (r.op_patch[0..r.n], 0..) |*at, i| {
+                 at.* += moved;
++                if (options.multicore) {
++                    const shift: u16 = @intCast(moved);
++                    r.sites[i].index += shift;
++                    r.sites[i].op += shift;
++                    r.sites[i].generation += shift;
++                }
+             };
+             return e.pos;
+         }
+@@ -3265,6 +3400,9 @@
              if (nc == 1) return null;
 
              const e = newEmit(cpu, rg);
@@ -381,7 +1128,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, rg.block(0), rg);
              e.v2 = true;
 
-@@ -3412,7 +3495,7 @@
+@@ -3412,7 +3550,7 @@
                  e.k64(max_jl);
                  e.op(W.i64_and);
                  e.set(l_jl);
@@ -390,7 +1137,43 @@
                  I.prologue(e, use);
                  e.open(W.block, W.void_t); // exit
                  emitMembersOf(e, cpu, rg, list[0..k]);
-@@ -3680,11 +3763,7 @@
+@@ -3474,6 +3612,7 @@
+                 for (pool(cpu)[i].members) |m| {
+                     if (m != 0 and usable(cpu, &cpu.blocks()[m - 1])) addMember(rg, m - 1);
+                 }
++                if (options.multicore) rg.replaced = true;
+                 freeSlot(cpu, i, .grow);
+                 st.grows += 1;
+             }
+@@ -3595,12 +3734,15 @@
+
+         /// OR the register usage of members 1.. into `use` (member 0 is the block
+         /// emitModule was called for).
+-        fn regionUse(cpu: *Cpu, rg: *const Region, use: *Use) void {
++        fn regionUse(cpu: *Cpu, rg: *Region, use: *Use) void {
++            rg.inputs.reads[0] = use.read;
+             for (1..rg.n) |m| {
+                 const all = I.ops(cpu, rg.block(m));
+                 var u: usize = 0;
+                 while (u < all.len and I.supported(all[u])) u += 1;
+-                use.add(I.blockUse(all[0..u]));
++                const member_use = I.blockUse(all[0..u]);
++                rg.inputs.reads[m] = member_use.read;
++                use.add(member_use);
+             }
+         }
+
+@@ -3668,7 +3810,9 @@
+             rg.cur = m;
+             // A member may be entered first: its own state starts afresh.
+             I.beginMember(e, all[0..u]);
++            if (@hasDecl(I, "memberInputs")) I.memberInputs(e, rg, m);
+             e.get(l_cpu);
++            if (options.multicore and e.ok) rg.sites[m].index = @intCast(e.pos + 1);
+             e.k64(blocks_off + @as(u64, rg.idx[m]) * @sizeOf(Block));
+             e.op(W.i64_add);
+             e.set(l_cur);
+@@ -3680,11 +3824,7 @@
              e.open(W.loop, W.void_t);
              rg.self = e.nest;
              if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);
@@ -403,3 +1186,116 @@
              if (u < all.len) {
                  e.handBack(u, pc);
              } else {
+@@ -3731,6 +3871,7 @@
+             e.open(W.@"if", W.void_t);
+             e.get(l_cpu);
+             e.addr();
++            if (options.multicore and e.ok) rg.sites[m].op = @intCast(e.pos + 2);
+             e.mem(W.i32_load, 2, at + @offsetOf(Block, "op"));
+             e.op(W.i32_const);
+             rg.op_patch[m] = e.reserve();
+@@ -3739,6 +3880,7 @@
+             const set: u64 = tlb_x_off + 2 * ((b.pc >> 12) % xtlb_sets) * @sizeOf(XTlb) + @offsetOf(XTlb, "gen");
+             e.get(l_cpu);
+             e.addr();
++            if (options.multicore and e.ok) rg.sites[m].generation = @intCast(e.pos + 2);
+             e.mem(W.i64_load, 3, at + @offsetOf(Block, "tgen"));
+             e.tee(l_tg);
+             e.get(l_cpu);
+--- a/src/a64/tier.zig
++++ b/src/a64/tier.zig
+@@ -458,6 +458,7 @@
+                 }
+             } else if (blk.jx.st != jc.never) {
+                 cap = @min(left, blk.jx.st);
++                if (@import("kwemu_options").adaptive) cap = @min(cap, @import("compiler/adaptive.zig").interval);
+                 // A self-loop's passes per entry, for page windows (SIMD);
+                 // a block that is none pays one compare (jc.ivEnter).
+                 if (jc.simd_ok) jc.ivEnter(blk, jit.selfLoop, first);
+@@ -472,6 +473,8 @@
+         if (jc.enabled and passes != 0) {
+             if (jc.simd_ok and blk.jx.st != jc.never and blk.jx.st < jc.compiled and blk.jx.hits != jc.iv_not_loop) jc.ivCount(blk, 0, passes);
+             jc.loopDone(blk, passes);
++            if (@import("kwemu_options").adaptive and r.next == .done and regs.pc == blk.pc)
++                @import("compiler/adaptive.zig").observe(&cpu.priv.jit, blk, first[0..blk.n], null);
+         }
+         if (kwemu.stats_on and jc.enabled) countdownHist(cpu, blk, passes);
+         if (r.next == .done or r.next == .side) {
+--- a/src/a64/jit/alu.zig
++++ b/src/a64/jit/alu.zig
+@@ -729,6 +729,7 @@
+ /// & 0xffffffff for a W form.
+ fn low32(e: *Emit, w: bool) void {
+     if (!w) return;
++    if (@import("kwemu_options").selective_ir) return cm.narrow(e);
+     e.k64(0xffff_ffff);
+     e.op(W.i64_and);
+ }
+@@ -775,10 +776,16 @@
+ /// l_fr; `dst` (unless XZR) = v, its low half for a W form.
+ fn logicFlags(e: *Emit, at: At, cw: u6, dst: u8) void {
+     if (dst != ops.zr) {
+-        e.tee(cm.l_t);
+-        low32(e, cw != 0);
+-        cm.set(e, dst);
+-        e.get(cm.l_t);
++        if (@import("kwemu_options").selective_ir) {
++            // For W operands the flag shift discards the upper half too.
++            low32(e, cw != 0);
++            e.tee(cm.local(dst));
++        } else {
++            e.tee(cm.l_t);
++            low32(e, cw != 0);
++            cm.set(e, dst);
++            e.get(cm.l_t);
++        }
+     }
+     shl(e, cw);
+     e.set(l_fr);
+@@ -818,7 +825,9 @@
+         },
+         .mov => {
+             cm.get(e, o.b);
+-            if (o.imm != ones) {
++            if (@import("kwemu_options").selective_ir and o.imm == 0xffff_ffff) {
++                if (o.b != ops.zr) cm.narrow(e);
++            } else if (o.imm != ones) {
+                 e.k64(o.imm);
+                 e.op(W.i64_and);
+             }
+@@ -828,7 +837,9 @@
+             cm.get(e, o.b);
+             e.k64(o.imm);
+             e.op(W.i64_add);
+-            if (o.d != 0) {
++            if (@import("kwemu_options").selective_ir) {
++                low32(e, o.d != 0);
++            } else if (o.d != 0) {
+                 e.k64(ones >> @intCast(o.d));
+                 e.op(W.i64_and);
+             }
+@@ -856,7 +867,10 @@
+             cm.get(e, o.b);
+             e.k64(o.imm);
+             e.op(logicOp(o.e));
+-            if (o.d != 0) {
++            if (@import("kwemu_options").selective_ir) {
++                // An AND immediate confined to W already clears the high word.
++                low32(e, o.d != 0 and (o.e != 1 or o.imm > 0xffff_ffff));
++            } else if (o.d != 0) {
+                 e.k64(ones >> @intCast(o.d));
+                 e.op(W.i64_and);
+             }
+--- a/src/a64/jit/common.zig
++++ b/src/a64/jit/common.zig
+@@ -386,3 +386,10 @@
+ pub fn abc(o: ops.Op) Use {
+     return rd(o.b).with(rd(o.c)).with(wr(o.a));
+ }
++
++/// A W write zero-extends its low word. Use the IR backend's two Wasm
++/// opcodes even on a direct path, without constructing a window.
++pub fn narrow(e: *Emit) void {
++    e.op(W.i32_wrap);
++    e.op(W.i64_ext_u);
++}
