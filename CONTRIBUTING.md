@@ -10,7 +10,7 @@ Small contributions are welcome. Good places to begin include a minimal static E
 
 ## Release checks
 
-Build 422 (commit `4495134`) is the control for the ABI 7 engine. Keep a separate checkout with its own build outputs. Use the same Zig and Node versions in both. The release branch adds a correction for stale shared exit hints when exit learning is enabled. The standard SDK and kernel builds leave this option off.
+Build 422 (tag `build-422`) is the control for the ABI 7 engine. Keep a separate checkout with its own build outputs. Use the same Zig and Node versions in both. The release branch adds a correction for stale shared exit hints when exit learning is enabled. The standard SDK and kernel builds leave this option off.
 
 ```sh
 npm run build
@@ -18,6 +18,7 @@ npm test
 npm run test:compiler -- -Dkwemu-learn-exit=true
 npm run test:compiler -- -Dunoarm-compact=true
 npm run test:cpu
+npm run build:release
 npm pack --dry-run
 ```
 
@@ -99,3 +100,7 @@ npm run test:linux -- /path/to/unkernel/js/node.ts image.erofs control.pack --fo
 `ms` measures elapsed time. `cpuMs` sums user and system CPU time for the host process, including workers, and can exceed elapsed time. Workers publish JIT statistics periodically, so per-job compile deltas are approximate. The final totals are collected after shutdown. Host `compileMs` measures Wasm installation. Use `bench:policy` to measure ARM64 translation separately.
 
 The runner only needs the guest for local computation. Run the separate live desktop check under the conditions in [Release checks](#release-checks).
+
+## Browser checks
+
+The optional browser smoke test uses Playwright. After `npm run build:release`, install it locally with `npm install --no-save --package-lock=false playwright`. Run `npx playwright install chromium` and `npm run test:browser`, or use `CHROME_CHANNEL=chrome npm run test:browser` with an existing Chrome installation. The test opens the offline page, runs all five examples, checks memory and reverse execution, round-trips a checkpoint, loads a local ELF, rejects malformed input and asserts zero network requests.

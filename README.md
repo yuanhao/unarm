@@ -1,40 +1,39 @@
 # UnoARM
 
-Run a static ARM64 program inside a browser worker or Node.js. Pause after a chosen number of instructions, read the registers, and resume the same guest. You can also link the CPU into a kernel using the C interface.
+**UnoARM makes ARM64 a browser runtime.** Run a static Linux executable, set a breakpoint on a real instruction and rewind a store to see which bytes changed. The same JavaScript and TypeScript SDK works in Node.js and browser workers.
 
-UnoARM builds on [kwemu from unkernel](https://github.com/pithings/unkernel). This independent distribution adds a standalone JavaScript API, TypeScript definitions, an interactive example and an [optimizing ARM64-to-Wasm compiler](#aarch64-optimizing-compiler). See [NOTICE.md](NOTICE.md) for attribution and origins.
+[Open the debugger](https://yuanhao.github.io/unoarm/) · [Download an offline copy](https://github.com/yuanhao/unoarm/releases/download/v0.1.0/unoarm.html) · [Debug a program](docs/debugger.md) · [Run a Linux CLI](docs/linux.md) · [Inspect the compiler](#aarch64-optimizing-compiler)
 
-## Run the first program
+UnoARM is an independent distribution built on [kwemu from unkernel](https://github.com/pithings/unkernel). It keeps the original interpreter as a correctness reference and adds its own [optimizing compiler](src/a64/compiler), execution policies, deterministic debugger and standalone SDK. See [NOTICE.md](NOTICE.md) for attribution.
 
-Use Zig 0.16.0, Node.js 24 and a POSIX shell. There are no npm dependencies. The browser playground requires WebAssembly memory64 and table64. We test it in desktop Chrome.
+## Install the SDK
+
+The [GitHub release](https://github.com/yuanhao/unoarm/releases/tag/v0.1.0) contains an installable npm tarball with the default engine, optional selective compiler, types, examples, build scripts and source. No native addon or runtime dependencies are required. Use Node.js 24.
 
 ```sh
-npm run build
-npm test
-npm run demo
-npm start
+npm install https://github.com/yuanhao/unoarm/releases/download/v0.1.0/unoarm-0.1.0.tgz
+npx --no-install unoarm
 ```
 
-Open [the local playground](http://127.0.0.1:8024/). Click **Step** twice to load one million into x20. Click **+100,000** to advance the loop, then **Run** to finish. Register x19 and standard output both show `500000500000`. Switch engines to repeat the example with the reference interpreter, decoded operations or JIT compilation.
-
-For an offline demo, run `npm run offline` after building. Open `dist/unoarm.html` directly in Chrome. It includes the worker, the engine and the example program. Distribute the corresponding source with the demo.
-
-The [guest](examples/sum.S) computes the sum, formats the decimal result, writes it with Linux syscall 64 and exits with syscall 93. The build produces a small static ELF and a Wasm engine. It needs no Linux image, container or system emulator.
+Without a file argument the command runs [the assembly sum](examples/sum.S) and prints `500000500000`. To run a trusted static guest, use `npx --no-install unoarm ./program.elf arg1 arg2`.
 
 ## Embed the engine
 
 ```js
-import { readFile } from 'node:fs/promises';
-import { createEngine } from './lib/index.mjs';
+import {readFile} from 'node:fs/promises';
+import {createEngine} from 'unoarm';
 
-const engine = await createEngine(await readFile('zig-out/unoarm.wasm'));
-const guest = engine.load(await readFile('zig-out/sum.elf'), {argv: ['sum']});
+const read = id => readFile(new URL(import.meta.resolve(id)));
+const engine = await createEngine(await read('unoarm/engine.wasm'));
+const guest = engine.load(await read('unoarm/examples/sum.elf'), {argv: ['sum']});
 const paused = guest.step(2);
 console.log(paused.x[20]); // 1000000n
 const finished = guest.step(4_000_000);
 console.log(finished.exitCode); // 0
 console.log(new TextDecoder().decode(guest.output().stdout));
 ```
+
+Use `unoarm/selective.wasm` to try the optional IR compiler with the same API. For breakpoints and reverse execution, import `createDebugger` from `unoarm/debugger`. The [debugger guide](docs/debugger.md) includes a complete example.
 
 In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Array to `load`. Use a worker to keep the page responsive. [The example worker](examples/worker.mjs) shows how to start a guest and send snapshots back to the page.
 
@@ -43,11 +42,27 @@ In a browser, pass an ArrayBuffer from `fetch` to `createEngine` and a Uint8Arra
 | `createEngine(bytesOrModule)` | Compiles a Wasm module once. The result can create several independent guests. |
 | `engine.load(elf, options)` | Creates a fresh Wasm instance and maps a static little-endian AArch64 ELF. Pass the entire argument list including argv[0]. |
 | `guest.step(n)` | Advances by up to n retired instructions, default one. A null exit code means execution can resume. |
+| `guest.runUntil(n, pcs)` | Stop before any of up to 256 aligned PCs or when the instruction budget runs out. |
+| `guest.readMemory(address, length)` | Copy up to 1 MiB from readable guest memory. |
 | `guest.state()` | Returns a snapshot of x0–x30, SP, PC, NZCV, instruction and syscall counts, exit status and JIT counters. Registers and instruction counts use BigInt. |
 | `guest.output()` | Returns copies of stdout and stderr as Uint8Array values. |
 | `engine.run(elf, options)` | Runs once with a default budget of 100 million instructions and returns state plus output. A null exit code means the budget ran out. Use load and step to resume. |
 
 The [type definitions](lib/index.d.mts) describe all options. Choose `mode` from `jit`, `decoded` or `reference`. With `chain: true`, the JIT can transfer directly between compiled modules on hosts that support Wasm tail calls. Check `state.jit.chaining` for availability. Chaining is opt-in. The output cap defaults to 1 MiB across both streams. Exceeding it stops the guest and raises an error. When JIT compilation fails, inspect the failure count and compare with decoded mode.
+
+## Build from source
+
+Use Zig 0.16.0, Node.js 24 and a POSIX shell. The browser requires WebAssembly memory64 and table64. We test in desktop Chrome.
+
+```sh
+npm run build:release
+npm run demo
+npm run demo:debug
+npm run demo:linux
+npm start
+```
+
+Open [the local debugger](http://127.0.0.1:8024/) or open `dist/unoarm.html` directly. Try setting a breakpoint on the first `strb` in Countdown. Step to write a byte, then press Back to undo it. See [the controls and replay format](docs/debugger.md).
 
 ## Run your own program
 
@@ -95,7 +110,7 @@ Run `npm run test:compiler` to exercise buffer wrap, instruction changes, exact 
 
 ## AArch64 optimizing compiler
 
-The SDK and unkernel libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. The optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
+The default SDK and ABI 7 libraries use the [build 422 optimizer](src/a64/jit/optimizer.zig) by default. The optional builds use UnoARM's [intermediate representation (IR)](src/a64/compiler/ir.zig) to optimize register values and condition flags together. A comparison can determine which input a conditional select uses and which edge a branch takes.
 
 | Compiler | Build | Output |
 | --- | --- | --- |
@@ -110,7 +125,7 @@ The package and offline demo use the release SDK. Pass the bytes of any optional
 
 The [policy](src/a64/compiler/policy.zig) runs when the JIT has already chosen a block for compilation. It chooses how to translate instructions inside that block. It uses decoded operations and operands, with no knowledge of the application, URL or process.
 
-1. Reuse the integer optimizer's scan of up to twelve operations. Inspect the next operation for a likely constant test, a comparison such as `CMP X5, X5`, or a select, multiply or bitfield that can share a value with its neighbor.
+1. Reuse the integer optimizer's scan of up to twelve operations. Look for useful relationships between neighbors, such as a shift with a known count, a comparison such as `CMP X5, X5`, or an accumulator feeding a multiply.
 2. Send promising sequences to the [IR pipeline](src/a64/compiler/pipeline.zig). The lifter and optimizer independently check every transformation. An incorrect cost estimate can miss a saving or spend extra translation time.
 3. For the remaining runs, emit simple independent pairs directly and keep the release optimizer for dependent integer runs. Isolated instructions use the normal emitter. In selective builds, common zero extensions use Wasm's `i32.wrap_i64` and `i64.extend_i32_u` directly.
 
@@ -168,6 +183,21 @@ window +0000  4 guest instructions
 
 The example writes −1 to W0 and compares by adding 1. The 32-bit sum wraps to zero and sets carry. The select picks X1 and the branch tests carry. Change the second word to `b100041f` to compare at 64 bits. The same register holds zero-extended 0xffffffff, so the sum now fits. The select picks X2 and the branch falls through.
 
+The compiler can also prove a branch when the register value is unknown. This example shifts W0 left by the amount in W1, then tests bit zero of W2.
+
+```sh
+zig build inspect-ir -- d2800421 1ac12002 36000042
+```
+
+```text
+window +0000  3 guest instructions
++0000 d2800421  movi -> x1 = literal 0x21
++0004 1ac12002  lslv -> x2 = lsl x0, 0x1 (W)
++0008 36000042  tbz -> taken
+```
+
+W shifts use the low five bits of the count, so 33 becomes 1. The low bit of the result must be zero for every W0. Omit the first word and the count becomes unknown, so the test stays dynamic.
+
 The inspector treats its arguments as a linear sequence at PC zero. Each word must contain eight hex digits. It shows local decisions before Wasm instruction selection. Actual region boundaries depend on the execution path.
 
 ### How the pipeline works
@@ -176,10 +206,17 @@ The inspector treats its arguments as a linear sequence at PC zero. Each word mu
 | --- | --- |
 | [Lift](src/a64/compiler/lift.zig) | Normalize W/X operations, SP, XZR, immediates, bitfield shifts and conditional exits from decoded ARM64 instructions. |
 | [Represent](src/a64/compiler/ir.zig) | Preserve one slot per instruction. Represent register results, the four NZCV flags and the optional final branch separately. |
-| [Optimize](src/a64/compiler/optimize.zig) | Track definitions, fold constants, reuse expressions, evaluate predicates and remove dead writes. |
+| [Optimize](src/a64/compiler/optimize.zig) | Track register definitions, fold constants, reuse expressions, narrow the possible NZCV values and eliminate dead writes. |
+| [Prove bit tests](src/a64/compiler/known_bits.zig) | Track which bits must or may be set when a zero or bit test remains unresolved. |
 | [Emit](src/a64/compiler/wasm.zig) | Select Wasm operations, forward consecutive values on the operand stack and route exits through checked runtime transfers. |
 
-A window holds up to twelve integer operations and one conditional exit. Supported operations include moves, immediate and unshifted arithmetic and logic, multiply, signed and unsigned bitfields, common flag producers and the CSEL family. Branches include B.cond, CBZ/CBNZ and TBZ/TBNZ. The compiler only optimizes windows with at least two instructions. An isolated operation uses the usual per-instruction emitter.
+A window holds up to twelve integer operations and one conditional exit. An isolated instruction uses the usual per-instruction emitter. Both IR variants support moves, immediate and unshifted arithmetic and logic, common flag producers and the CSEL family. They also handle these operations.
+
+- Register shifts and rotates (`LSLV`, `LSRV`, `ASRV`, `RORV`), bitfield extracts and inserts (`UBFM`, `SBFM`, `BFM`) and two-register extraction (`EXTR`). Extracting from two copies of a register becomes a rotate.
+- Multiply, multiply-add and multiply-subtract, including signed and unsigned widening forms. The compiler tracks the accumulator and both factors independently. A later write to any of them invalidates the previous expression. Multiplication by a known power of two can become a shift.
+- Conditional exits (`B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`). For example, `TST` clears carry and overflow, so a following `B.CC` always branches. The negative and zero flags still reflect the runtime result.
+
+The [compiler tests](src/a64/compiler/tests.zig) inspect the IR directly and compare generated code with the reference interpreter. The mixed-operation test uses 64 seeded programs, six shift counts and eight instruction budgets. It checks the full register file, PC, NZCV, remaining budget, retired count and stop reason.
 
 Memory operations, system registers, vector instructions, helpers and other unsupported operations end a window. Every register and the flags remain observable on exit. The backend uses the existing lazy flag emitter for unknown arithmetic results. Even a proven branch must preserve interrupt polls, instruction charges, code validity and precise side exits. No guest values flow across an independently enterable region member. The original decoded operations stay immutable.
 
@@ -251,7 +288,9 @@ The benchmark runs five checksum-verified workloads. It times execution after lo
 
 ## Use UnoARM in unkernel
 
-This checkout targets **CPU ABI 7**. The kernel tree, both CPU archives and the JavaScript host must agree on the CPU interface. See [NOTICE.md](NOTICE.md) for the source revision. The [C interface](include/kw_emu.h) covers guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns scheduling. The standalone syscall runner is separate from the archive.
+For **unkernel ABI 9**, follow the [source adapter guide](compat/abi9/README.md). It builds UnoARM’s compiler into a staged copy of the newer upstream CPU, retaining the upstream memory layout, faults and atomics.
+
+The standalone CPU and the commands below target **CPU ABI 7**. The kernel tree, both CPU archives and the JavaScript host must agree on the CPU interface. See [NOTICE.md](NOTICE.md) for the source revision. The [C interface](include/kw_emu.h) covers guest memory, registers, event handling and invalidation. The embedding kernel supplies the page tables, handles traps and owns scheduling. The standalone syscall runner is separate from the archive.
 
 With a compatible unkernel checkout and its normal kernel toolchain, run these commands from UnoARM on the kernel build machine.
 

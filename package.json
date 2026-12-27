@@ -1,24 +1,57 @@
 {
   "name": "unoarm",
-  "version": "0.1.0-dev",
+  "version": "0.1.0",
   "type": "module",
-  "description": "Embeddable AArch64 userspace emulator for WebAssembly, derived from kwemu",
+  "description": "Run, debug and replay static AArch64 Linux programs in browsers and Node.js. Based on kwemu.",
   "license": "GPL-2.0-or-later",
   "exports": {
-    ".": { "types": "./lib/index.d.mts", "import": "./lib/index.mjs" },
-    "./engine.wasm": "./zig-out/unoarm.wasm"
+    ".": {
+      "types": "./lib/index.d.mts",
+      "import": "./lib/index.mjs"
+    },
+    "./engine.wasm": "./zig-out/unoarm.wasm",
+    "./debugger": {
+      "types": "./lib/debugger.d.mts",
+      "import": "./lib/debugger.mjs"
+    },
+    "./examples/*.elf": "./zig-out/*.elf",
+    "./selective.wasm": "./zig-out/selective/unoarm.wasm"
   },
-  "files": ["lib", "zig-out/unoarm.wasm", "zig-out/sum.elf", "zig-out/integer.elf", "zig-out/predicates.elf", "examples", "scripts", "include", "src", "test", "build.zig", "build.zig.zon", "LICENSE", "LICENSE-MIT", "NOTICE.md", "CONTRIBUTING.md", "index.html"],
+  "files": [
+    "lib",
+    "zig-out/unoarm.wasm",
+    "zig-out/sum.elf",
+    "zig-out/integer.elf",
+    "zig-out/predicates.elf",
+    "examples",
+    "scripts",
+    "include",
+    "src",
+    "test",
+    "build.zig",
+    "build.zig.zon",
+    "LICENSE",
+    "LICENSE-MIT",
+    "NOTICE.md",
+    "CONTRIBUTING.md",
+    "index.html",
+    "zig-out/countdown.elf",
+    "zig-out/linux-filter.elf",
+    "zig-out/linux-probe.elf",
+    "zig-out/selective/unoarm.wasm",
+    "docs",
+    "compat"
+  ],
   "scripts": {
-    "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh",
-    "build:ir": "sh scripts/engine.sh sdk -Dunoarm-ir=true --prefix zig-out/ir && sh scripts/fixture.sh",
+    "build": "sh scripts/engine.sh sdk && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
+    "build:ir": "sh scripts/engine.sh sdk -Dunoarm-ir=true --prefix zig-out/ir && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
     "test:ir": "npm run build:ir && sh scripts/engine.sh test-compiler -Dunoarm-ir=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=1 npm test && node test/compiler-fuzz.mjs zig-out/ir/unoarm.wasm",
-    "build:selective": "sh scripts/engine.sh sdk -Dunoarm-selective=true --prefix zig-out/selective && sh scripts/fixture.sh",
+    "build:selective": "sh scripts/engine.sh sdk -Dunoarm-selective=true --prefix zig-out/selective && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
     "test:selective": "npm run build:selective && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=selective npm test && node test/compiler-fuzz.mjs zig-out/selective/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/selective/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/selective/unoarm.wasm",
-    "build:multicore": "sh scripts/engine.sh sdk -Dunoarm-selective=true -Dunoarm-multicore=true --prefix zig-out/multicore && sh scripts/fixture.sh",
+    "build:multicore": "sh scripts/engine.sh sdk -Dunoarm-selective=true -Dunoarm-multicore=true --prefix zig-out/multicore && sh scripts/fixture.sh && sh scripts/linux-fixtures.sh",
     "test:multicore": "npm run build:multicore && sh scripts/engine.sh test-compiler -Dunoarm-selective=true -Dunoarm-multicore=true -Dkwemu-learn-exit=true && UNOARM_TEST_IR=multicore npm test && node test/multicore.mjs && node test/compiler-fuzz.mjs zig-out/multicore/unoarm.wasm && node test/compiler-fuzz.mjs --traps zig-out/multicore/unoarm.wasm && node test/compiler-boundaries.mjs zig-out/multicore/unoarm.wasm",
     "demo": "node examples/run.mjs",
-    "test": "node --test test/sdk.test.mjs test/window-replay.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "bench:comparisons": "node examples/measure-comparisons.mjs",
     "bench:transfers": "node examples/measure-transfers.mjs",
     "bench:dispatch": "node examples/measure-window-replay.mjs --dispatch",
@@ -34,6 +67,28 @@
     "bench:compiler": "sh scripts/measure-codegen.sh",
     "bench": "node examples/bench.mjs",
     "offline": "node scripts/offline.mjs",
-    "start": "node scripts/serve.mjs"
+    "start": "node scripts/serve.mjs",
+    "demo:linux": "node examples/linux-run.mjs",
+    "demo:debug": "node examples/debug.mjs",
+    "build:release": "npm run build && npm run build:selective && npm test && npm run offline",
+    "prepack": "node scripts/check-package.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yuanhao/unoarm.git"
+  },
+  "homepage": "https://yuanhao.github.io/unoarm/",
+  "bugs": "https://github.com/yuanhao/unoarm/issues",
+  "keywords": [
+    "arm64",
+    "aarch64",
+    "webassembly",
+    "emulator",
+    "debugger",
+    "linux"
+  ],
+  "bin": {
+    "unoarm": "./examples/run.mjs"
   }
 }

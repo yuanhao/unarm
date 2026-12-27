@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Yuanhao Li
+// Optional developer dependency. Run after building the single-file debugger.
+import {strict as assert} from 'node:assert';
+import {chromium} from 'playwright';
+import {fileURLToPath} from 'node:url';
+
+const browser = await chromium.launch({channel: process.env.CHROME_CHANNEL || undefined});
+try {
+  const page = await browser.newPage({acceptDownloads: true});
+  const external = [], errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  page.on('request', request => {
+    if (/^https?:/.test(request.url())) external.push(request.url());
+  });
+  const ready = async () => {
+    await page.waitForSelector('.workbench[aria-busy="false"]');
+    assert.equal(await page.isVisible('#error'), false, await page.textContent('#error'));
+  };
+  const wait = (id, value) => page.waitForFunction(([id, value]) =>
+    document.getElementById(id).textContent.includes(value), [id, value]);
+  const click = async id => { await page.click(id); await ready(); };
+  await page.goto(new URL('../dist/unoarm.html', import.meta.url).href);
+  await ready();
+  assert.equal(await page.locator('#code button').count(), 17);
+  await click('#code button:nth-child(5)');
+  await click('#run');
+  await wait('status', 'Breakpoint');
+  await click('#step');
+  assert.match(await page.textContent('#memory'), /35 /);
+  await click('#back');
+  await wait('index', '4');
+  await click('#clear');
+  const [file] = await Promise.all([page.waitForEvent('download'), click('#save')]);
+  await click('#run');
+  await wait('status', 'Exit 0');
+  assert.equal(await page.textContent('#console'), '54321\n');
+  await page.setInputFiles('#record', await file.path());
+  await wait('status', 'Replay verified');
+  await page.locator('#track').evaluate(t => {
+    t.value = '1';
+    t.dispatchEvent(new Event('change'));
+  });
+  await ready();
+  await wait('index', '1');
+  for (const [demo, mode, result] of [
+    ['sum', 'jit', /500000500000/], ['integer', 'decoded', /status 0/],
+    ['predicates', 'reference', /status 0/], ['linux-filter', 'decoded', /Inventory/],
+  ]) {
+    await page.selectOption('#demo', demo);
+    await ready();
+    await page.selectOption('#mode', mode);
+    await ready();
+    await click('#run');
+    await wait('status', 'Exit 0');
+    assert.match(await page.textContent('#console'), result);
+  }
+  await page.setInputFiles('#binary', fileURLToPath(new URL('../zig-out/countdown.elf', import.meta.url)));
+  await wait('file', 'countdown.elf');
+  await ready();
+  await click('#run');
+  await wait('status', 'Exit 0');
+  await page.setInputFiles('#binary', {name:'invalid.elf', mimeType:'application/octet-stream', buffer:Buffer.of(1)});
+  await wait('error', 'AArch64');
+  await click('#reset');
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({width, height:800});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('Offline debugger passed in Chromium', browser.version());
+} finally {
+  await browser.close();
+}

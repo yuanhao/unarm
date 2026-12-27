@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
 import { readFile } from 'node:fs/promises';
