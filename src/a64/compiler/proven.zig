@@ -42,7 +42,7 @@ fn testsValue(p: *const Op, test_op: *const Op) bool {
 fn flagsMayFold(p: *const Op, consumer: *const Op, prev: ?*const Op) bool {
     if (p.h == .adds_rr and p.g & 1 != 0 and p.b == p.c) return true;
     if (p.h == .ands_i or p.h == .ands_r) {
-        if (p.h == .ands_r and (p.d != 0 or p.e != 0 or p.imm != ir.full or p.g & 4 != 0)) return false;
+        if (p.h == .ands_r and p.d == 0 and p.e == 0 and p.g & 4 != 0 and p.b == p.c) return true;
         const mask: u16 = if (consumer.h == .csel) @truncate(consumer.imm) else @as(u16, consumer.d) | (@as(u16, consumer.e) << 8);
         if (mask & ir.logical_flags == 0 or mask & ir.logical_flags == ir.logical_flags) return true;
     }
@@ -60,7 +60,7 @@ fn candidate(ops: []const Op, n: usize) usize {
     const prev = if (n == 0) null else &ops[n - 1];
     switch (op.h) {
         .cbz, .cbz_x, .tbz, .tbz_x => return if (prev != null and testsValue(prev.?, op)) n + 1 else 0,
-        .adds_i, .adds_rr, .ands_i, .ands_r => {
+        .adds_i, .adds_rr, .addsubs_r, .ands_i, .ands_r => {
             if (n >= ir.limit or n + 1 >= ops.len) return 0;
             const consumer = &ops[n + 1];
             if (!flagBranch(consumer.h) and consumer.h != .csel) return 0;
@@ -73,6 +73,22 @@ fn candidate(ops: []const Op, n: usize) usize {
             return if (branch) n + 3 else n + 2;
         },
         .csel => return if (n > 0 and n < ir.limit and op.b == op.c and op.imm & (3 << 16) == 0) n + 1 else 0,
+        .addsub_r, .logic_r, .logic_ror => {
+            if (n >= ir.limit) return 0;
+            const literal = prev != null and prev.?.h == .movi and (prev.?.a == op.b or prev.?.a == op.c);
+            const inverted_alias = op.h == .logic_r and op.b == op.c and op.g & 4 != 0 and op.d == 0 and op.e == 0;
+            if (n + 1 < ops.len and ops[n + 1].a == op.a) {
+                const test_op = &ops[n + 1];
+                if (bitTest(test_op.h)) {
+                    if (literal or inverted_alias or (op.g & 8 != 0 and test_op.d >= 32) or
+                        (op.h == .logic_r and (op.d != 0 or op.imm != ir.full))) return n + 2;
+                } else if ((test_op.h == .cbz or test_op.h == .cbz_x) and (literal or inverted_alias)) return n + 2;
+            }
+            // Only pay for a dynamic mask reduction at the end of an
+            // existing integer window. Never start a singleton IR pass.
+            if (n == 0) return 0;
+            return if (literal or inverted_alias or reducesOperand(op)) n + 1 else 0;
+        },
         .ubfm, .sbfm, .bfm, .extr, .lslv, .lsrv, .asrv, .rorv, .madd, .maddl => {
             if (n >= ir.limit) return 0;
             const literal = prev != null and prev.?.h == .movi and (prev.?.a == op.b or switch (op.h) {
@@ -89,6 +105,14 @@ fn candidate(ops: []const Op, n: usize) usize {
     }
 }
 
+// The ordinary emitter uses an arithmetic shift plus an explicit mask
+// for unsigned extensions / LSR, or two shifts for SXTW #0. The normalized
+// IR uses a logical shift or wrap + extend. XZR is already cheap.
+fn reducesOperand(op: *const Op) bool {
+    return op.c != ir.zr and (op.h == .addsub_r or op.h == .logic_r) and
+        (op.imm != ir.full or (op.d == 32 and op.e == 32));
+}
+
 // A tentative match (e.g. CMP X0,X1 with just X1 constant) is not
 // sufficient. Require a proven edge or a removed operation at the boundary.
 fn prove(block: *ir.Block, ops: []const Op, n: usize) bool {
@@ -100,6 +124,12 @@ fn prove(block: *ir.Block, ops: []const Op, n: usize) bool {
     const last = block.len - 1;
     const kind = block.code[last].kind;
     if (ops[last].h == .csel) return kind != .select;
+    const op = &ops[last];
+    if (op.h == .addsub_r or op.h == .logic_r or op.h == .logic_ror) {
+        const v = &block.code[last];
+        if (v.operand.key() != 0 and reducesOperand(op)) return true;
+        if (v.operand.key() == 0 and v.rhs == ir.zr and op.c != ir.zr and v.imm +% 8192 < 16384) return true;
+    }
     return kind == .copy or kind == .literal;
 }
 
@@ -184,6 +214,22 @@ test "a64 jit optimizing compiler: proven bits, widths and bounded windows" {
     try t.expect(plan(&words) == null);
 }
 
+test "a64 jit optimizing compiler: prove transformed operands and reject unresolved shifted aliases" {
+    for ([_]u32{ 0x8b02_0c20, 0xcb02_0c20 }) |op| {
+        // X1 = 3. Adding or subtracting a multiple of eight preserves bit zero.
+        try t.expect(plan(&.{ 0xd280_0061, op, 0x3700_0040 }).?.taken.?);
+        try t.expect(plan(&.{ 0xd280_0061, op, 0x3718_0040 }) == null); // bit 3 varies
+    }
+    try t.expect(plan(&.{ 0x8a02_0c20, 0x3600_0040 }).?.taken.?); // AND X0,X1,X2,LSL #3
+    try t.expect(plan(&.{ 0xea20_001f, 0x5400_0040 }).?.taken.?); // BICS XZR,X0,X0
+    try t.expect(plan(&.{ 0xeb00_041f, 0x5400_0040 }) == null); // CMP X0,X0,LSL #1
+    const scaled = plan(&.{ 0xd280_0061, 0x8b21_4c40 }).?; // ADD X0,X2,W1,UXTW #3
+    try t.expectEqual(ir.zr, scaled.code[1].rhs);
+    try t.expectEqual(24, scaled.code[1].imm);
+    try t.expect(plan(&.{ 0x9100_0421, 0x8b22_4020 }).?.code[1].operand.key() != 0); // UXTW
+    try t.expect(plan(&.{ 0x9100_0421, 0x8b02_0420 }) == null); // arbitrary LSL
+}
+
 test "a64 jit optimizing compiler: failed proof leaves emitter untouched" {
     const jc = @import("../../emu/jitcore.zig");
     // The native reference target has no JIT state or register spill area.
@@ -191,16 +237,13 @@ test "a64 jit optimizing compiler: failed proof leaves emitter untouched" {
     const buf = try t.allocator.create([jc.buf_size]u8);
     defer t.allocator.destroy(buf);
     @memset(buf, 0xa5);
-    const block = @import("../../emu/kwemu.zig").Block{
-        .pc = 0x10000,
-        .end_pc = 0x1000c,
-        .tgen = 1,
-        .host = 0,
-        .op = 0,
-        .n = 3,
-        .ninsn = 3,
-        .mask = 1,
-    };
+    var block = std.mem.zeroes(@import("../../emu/kwemu.zig").Block);
+    block.pc = 0x10000;
+    block.end_pc = 0x1000c;
+    block.tgen = 1;
+    block.n = 3;
+    block.ninsn = 3;
+    block.mask = 1;
     const at = jit.At{ .b = &block, .k = 0, .pc = block.pc, .self_loop = false };
     var e = jit.Emit{ .buf = buf, .mem32 = false, .pos = 8, .set_end = 8, .top = 12 };
     e.x.stale = true;

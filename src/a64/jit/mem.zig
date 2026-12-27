@@ -616,6 +616,24 @@ pub fn isGenericCall(e: *Emit, o: Op) bool {
     return true;
 }
 
+/// Resolve an integer register offset only from this member's proven
+/// values. Mirror vaReg exactly, including arithmetic shift and W masking.
+/// The original op still runs on hand-back. A generic call clears syms.
+fn resolveIndex(o: Op, mi: MemDesc, syms: *const [32]SymVal) MemDesc {
+    if (!@import("kwemu_options").proven_ir or !mi.is_reg) return mi;
+    switch (o.h) {
+        .ldr8_r, .ldr16_r, .ldr32_r, .ldr64_r, .str8_r, .str16_r, .str32_r, .str64_r => {},
+        else => return mi,
+    }
+    const value: u64 = if (o.c == ops.zr) 0 else if (o.c < 32 and syms[o.c].kind == .constant) syms[o.c].val else return mi;
+    const shifted: i64 = @bitCast(value << @truncate(o.e));
+    const offset: u64 = @bitCast(shifted >> @truncate(o.f));
+    var known = mi;
+    known.off = @bitCast(offset & o.imm);
+    known.is_reg = false;
+    return known;
+}
+
 fn inSymRange(x: i64) bool {
     return x >= -max_sym_off and x <= max_sym_off;
 }
@@ -1109,7 +1127,8 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
             continue;
         }
         if ((eff_skip & (@as(u64, 1) << @intCast(k))) == 0) {
-            if (memDesc(op)) |mi| {
+            if (memDesc(op)) |raw| {
+                const mi = resolveIndex(op, raw, syms);
                 // First check if claimed by a region-level loop-invariant hoist slot
                 var claimed_rg = false;
                 if (use_rg_hoist and !mi.is_reg and mi.base < 32 and (!e.table or !isVLoad(op.h))) {
@@ -1749,4 +1768,42 @@ test "a64 jit mem: stp64_w into decoded code" {
 }
 test "a64 jit mem: stp_q into decoded code" {
     try kt.kind(.stp_q, gen(.stp_q), smc_opt);
+}
+
+test "a64 jit optimizing compiler: constant register offsets share a guarded range only while proven" {
+    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
+    const t = std.testing;
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    var e: Emit = .{ .buf = buf, .mem32 = false };
+    const base: Op = .{ .h = .ldr64_i, .a = 3, .b = 1 };
+    const idx: Op = .{ .h = .movi, .a = 2, .imm = 2 };
+    const scaled: Op = .{ .h = .str64_r, .a = 4, .b = 1, .c = 2, .e = 3, .imm = ~@as(u64, 0) };
+    planMember(&e, &.{ idx, base, scaled }, 0);
+    const m = &e.x.mem;
+    try t.expect(m.plan[1].mode == .head and m.plan[1].is_write);
+    try t.expect(m.plan[2].mode == .use and m.plan[2].delta == 16);
+    try t.expectEqual(@as(u16, 23), m.head_span[0]);
+    planMember(&e, &.{ base, scaled }, 0);
+    try t.expect(m.plan[1].mode == .normal);
+    var overwrite = base;
+    overwrite.a = idx.a;
+    planMember(&e, &.{ idx, overwrite, scaled }, 0);
+    try t.expect(m.plan[2].mode == .normal);
+    var neg = idx;
+    neg.imm = 0xffffffff;
+    var signed = scaled;
+    signed.e = 32;
+    signed.f = 29;
+    planMember(&e, &.{ neg, signed, base }, 0);
+    try t.expect(m.plan[1].mode == .head and m.plan[2].delta == 8);
+    try t.expectEqual(@as(i64, -8), m.head_lo[0]);
+    var zero = scaled;
+    zero.c = ops.zr;
+    planMember(&e, &.{ zero, base }, 0);
+    try t.expect(m.plan[1].mode == .use and m.plan[1].delta == 0);
+    var masked = scaled;
+    masked.imm = 0x7;
+    planMember(&e, &.{ idx, base, masked }, 0);
+    try t.expect(m.plan[2].mode == .use and m.plan[2].delta == 0);
 }

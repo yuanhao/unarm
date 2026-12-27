@@ -19,6 +19,23 @@ fn logic(g: u8) ir.Kind {
     };
 }
 
+fn operand(o: O.Op) ?ir.Operand {
+    if (o.d > 63 or o.e > 63) return null;
+    if (o.h == .logic_ror) return .{ .rotate = true, .right = @intCast(o.d), .invert = o.g & 4 != 0 };
+    // The decoder expresses unsigned extension and LSR as an arithmetic
+    // shift followed by exactly the mask of a logical shift. Permit only
+    // that mask or an unmasked signed shift.
+    const left: u6 = @intCast(o.d);
+    const right: u6 = @intCast(o.e);
+    if (o.imm != ir.full and o.imm != (ir.full << left) >> right) return null;
+    return .{
+        .left = left,
+        .right = right,
+        .signed = right != 0 and o.imm == ir.full,
+        .invert = (o.h == .logic_r or o.h == .ands_r) and o.g & 4 != 0,
+    };
+}
+
 fn value(o: O.Op) ?Value {
     // MOV is also used for TPIDR_EL0 transfers.
     if (o.a > ir.zr or o.b > ir.zr or o.c > ir.zr) return null;
@@ -36,18 +53,20 @@ fn value(o: O.Op) ?Value {
             .flags = .dynamic,
         },
         .ands_i => .{ .dst = o.a, .lhs = o.b, .kind = .band, .imm = o.imm, .narrow = o.d != 0, .flags = .dynamic },
-        .add_rr, .adds_rr => .{
+        .add_rr, .adds_rr, .addsub_r, .addsubs_r => .{
             .dst = o.a,
             .lhs = o.b,
             .rhs = o.c,
+            .operand = if (o.h == .add_rr or o.h == .adds_rr) .{} else operand(o) orelse return null,
             .kind = if (o.g & 1 != 0) .sub else .add,
             .narrow = o.g & 8 != 0,
-            .flags = if (o.h == .adds_rr) .dynamic else .none,
+            .flags = if (o.h == .adds_rr or o.h == .addsubs_r) .dynamic else .none,
         },
-        .logic_r, .ands_r => if (o.d != 0 or o.e != 0 or o.imm != ir.full or o.g & 4 != 0) null else .{
+        .logic_r, .ands_r, .logic_ror => .{
             .dst = o.a,
             .lhs = o.b,
             .rhs = o.c,
+            .operand = operand(o) orelse return null,
             .kind = if (o.h == .ands_r) .band else logic(o.g),
             .narrow = o.g & 8 != 0,
             .flags = if (o.h == .ands_r) .dynamic else .none,

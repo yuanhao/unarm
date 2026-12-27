@@ -994,3 +994,45 @@ test "a64 jit branch: compiled loops leave when another CPU rewrites their code 
         try tt.expectEqual(@as(u64, 0), m.cpu.priv.jit.handbacks);
     }
 }
+
+test "a64 jit optimizing compiler: distinct member inputs, indexed stores, entry and precise faults" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // Two entries use disjoint read-only X10/X11 and X12/X13. X1,
+    // X2, X3 and X4 are written, X8 is shared. On the final pass the
+    // branch can leave before touching the second page of code.
+    p.load(&.{
+        0x8b0a_0042, // add x2, x2, x10
+        0x8b0b_0042, // add x2, x2, x11
+        0xd280_0024, // mov x4, #1
+        0xf900_0102, // str x2, [x8]
+        0xf824_7902, // str x2, [x8, x4, lsl #3]
+        0xf100_0421, // subs x1, x1, #1
+        encBcond(0, 0x10018, 0x10020),
+        encB(0x1001c, 0x20000),
+    }, &.{
+        0x8b0c_0063, // add x3, x3, x12
+        0x8b0d_0063, // add x3, x3, x13
+        0xf940_0502, // ldr x2, [x8, #8]
+        encB(0x2000c, 0x10000),
+    });
+    var r: Regs = .{};
+    r.pc = 0x10000;
+    r.x[1] = 2000;
+    r.x[8] = 0x40000;
+    r.x[10] = 3;
+    r.x[11] = 5;
+    r.x[12] = 29;
+    r.x[13] = 31;
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(r, 100000));
+    if (jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+    for ([_]u64{ 0x10000, 0x20000 }) |pc| {
+        r.pc = pc;
+        for (1..30) |limit| _ = try p.go(r, limit);
+    }
+    // The first store must commit before the indexed store faults.
+    r.pc = 0x10000;
+    r.x[8] = 0x40ff8;
+    _ = try p.go(r, 1000);
+    try tt.expectEqual(@as(u64, 0x10010), p.m[0].regs.pc);
+}

@@ -13,6 +13,7 @@ const Emit = jit.Emit;
 // A W write followed by X arithmetic would lose the middle truncation.
 fn combine(v: *ir.Value, next: ir.Value) bool {
     if (!next.keep or next.flags != .none or v.flags != .none or
+        v.operand.key() != 0 or next.operand.key() != 0 or
         next.lhs != v.dst or next.dst != v.dst or next.kind != v.kind or
         next.rhs != ir.zr or v.rhs != ir.zr or (v.narrow and !next.narrow)) return false;
     v.imm = switch (v.kind) {
@@ -31,6 +32,30 @@ fn shift(e: *Emit, opcode: u8, amount: u6) void {
     if (amount == 0) return;
     e.k64(amount);
     e.op(opcode);
+}
+
+fn emitOperand(e: *Emit, m: ir.Operand, narrow: bool) void {
+    if (m.key() == 0) return;
+    if (m.rotate) {
+        if (narrow) {
+            e.op(W.i32_wrap);
+            e.k32(m.right);
+            e.op(W.i32_rotr);
+            e.op(W.i64_ext_u);
+        } else shift(e, W.i64_rotr, m.right);
+    } else if (m.left == 32 and m.right >= 28 and m.right <= 32) {
+        // SXTW/UXTW and optional post-shift.
+        e.op(W.i32_wrap);
+        e.op(if (m.signed) W.i64_ext_s else W.i64_ext_u);
+        shift(e, W.i64_shl, 32 - m.right);
+    } else {
+        shift(e, W.i64_shl, m.left);
+        shift(e, if (m.signed) W.i64_shr_s else W.i64_shr_u, m.right);
+    }
+    if (m.invert) {
+        e.k64(ir.full);
+        e.op(W.i64_xor);
+    }
 }
 
 fn emitValue(e: *Emit, v: ir.Value, forwarded: bool) void {
@@ -109,6 +134,7 @@ fn emitValue(e: *Emit, v: ir.Value, forwarded: bool) void {
         },
         else => {
             if (v.rhs == ir.zr) e.k64(v.imm) else cm.get(e, v.rhs);
+            emitOperand(e, v.operand, v.narrow);
             e.op(switch (v.kind) {
                 .add => W.i64_add,
                 .sub => W.i64_sub,

@@ -53,7 +53,8 @@ const Facts = struct {
         var v = if (original.kind == .select) f.select(original) else original;
         if (v.kind == .literal or v.kind == .select) return v;
         const left = f.constant(code, v.lhs);
-        const right = if (v.rhs == zr) v.imm else f.constant(code, v.rhs);
+        const raw = if (v.rhs == zr) v.imm else f.constant(code, v.rhs);
+        const right = if (raw) |x| v.operand.apply(x, v.narrow) else null;
         const factor = f.constant(code, v.factor);
         if (left != null and right != null and factor != null) {
             const result = v.eval(left.?, right.?, factor.?);
@@ -65,7 +66,7 @@ const Facts = struct {
             return folded;
         }
         // CMP Rx,Rx is independent of Rx, including W aliases.
-        if (v.kind == .sub and v.lhs == v.rhs and v.rhs != zr) {
+        if (v.kind == .sub and v.lhs == v.rhs and v.rhs != zr and v.operand.key() == 0) {
             var zero = Value.literal(v.dst, 0);
             if (v.flags == .dynamic) {
                 zero.flags = .known;
@@ -73,9 +74,24 @@ const Facts = struct {
             }
             return zero;
         }
+        // BIC(S) Rn,Rn is zero. ORN and EON yield all ones. A shifted
+        // alias, even with identical register numbers, is a different value.
+        if (v.lhs == v.rhs and v.operand.invert and v.operand.left == 0 and v.operand.right == 0) {
+            var folded = Value.literal(v.dst, if (v.kind == .band) 0 else v.mask());
+            if (v.flags == .dynamic) {
+                folded.flags = .known;
+                folded.nzcv = 0b0100;
+            }
+            return folded;
+        }
         // A live dynamic producer is emitted by the lazy-flag backend.
         // Keep both original sources live and in their physical locals.
         if (v.flags == .dynamic or v.kind == .insert or v.kind == .copy) return v;
+        if (v.operand.key() != 0 and right != null) {
+            v.rhs = zr;
+            v.imm = right.? & v.mask();
+            v.operand = .{};
+        }
         if (v.kind.product()) {
             // MADD Xd,Xn,Xm,Xa has three independent input versions.
             // W multiplicands of a long product ignore their high halves.
@@ -107,7 +123,7 @@ const Facts = struct {
                     v = .{ .kind = if (x == 0) .band else .bor, .dst = v.dst, .lhs = v.lhs, .imm = if (x == 0) ~v.field() else x, .narrow = v.narrow };
                 }
             }
-        } else if (v.kind != .ubfm and v.kind != .sbfm and v.kind != .extr) {
+        } else if (v.operand.key() == 0 and v.kind != .ubfm and v.kind != .sbfm and v.kind != .extr) {
             if (right != null and (v.rhs == zr or !compact or right.? +% 64 < 128)) {
                 v.rhs = zr;
                 v.imm = right.? & v.mask();
@@ -144,6 +160,7 @@ const Facts = struct {
         v.factor_version = f.version[v.factor];
         for (code, 0..) |p, j| {
             if (p.kind == v.kind and p.lhs == v.lhs and p.rhs == v.rhs and
+                p.operand.key() == v.operand.key() and
                 p.factor == v.factor and p.factor_version == v.factor_version and
                 p.left_version == v.left_version and p.right_version == v.right_version and
                 p.imm == v.imm and p.narrow == v.narrow and p.pre == v.pre and p.right == v.right and p.post == v.post and

@@ -347,6 +347,14 @@ fn spill(e: *Emit, u: Use) void {
 /// Load every register local of the module again (after `generic`).
 fn reload(e: *Emit) void {
     const u = e.use.?.*;
+    // A generic helper may have updated any architectural register.
+    // Reload only the current owner of each shared physical slot.
+    if (color_inputs and !e.v2) {
+        if (e.rg) |rg| {
+            const private = rg.inputs.private;
+            if (private != 0) return loadRegs(e, u, .{ .x = private & ~rg.inputs.reads[rg.cur] });
+        }
+    }
     loadRegs(e, u, .{});
 }
 
@@ -612,10 +620,32 @@ fn loadRegs(e: *Emit, use: Use, kill: EntryKills) void {
     if ((use.flags_read or use.flags_write) and !kill.flags) load(e, W.i64_load32_u, 2, O.nzcv_slot, cm.l_nzcv);
 }
 
+const color_inputs = @import("kwemu_options").proven_ir and @import("kwemu_options").path_learn;
+const inputs = @import("../compiler/region_inputs.zig");
+
+/// Each entry, including a direct checked link, lands before these loads.
+/// A local loop can jump over them because the values are read-only.
+pub fn memberInputs(e: *Emit, rg: *const jc.Region, m: usize) void {
+    if (!color_inputs or e.v2 or rg.inputs.private == 0) return;
+    var mask = rg.inputs.reads[m];
+    while (mask != 0) : (mask &= mask - 1) {
+        const s: u8 = @ctz(mask);
+        load(e, W.i64_load, 3, s, cm.local(s));
+    }
+}
+
 pub fn prologue(e: *Emit, use: Use) void {
     var kill: EntryKills = .{};
     if (!e.v2) {
         if (e.rg) |rg| {
+            if (color_inputs) {
+                const reads = rg.inputs.reads[0..rg.n];
+                rg.inputs.private = inputs.partition(reads, use.write);
+                if (rg.inputs.private != 0) {
+                    const base = cm.local(0);
+                    inputs.assign(reads, e.local_map.slots[base..][0..32], &e.local_map.next);
+                }
+            }
             kill = .{ .x = std.math.maxInt(u32), .flags = true };
             for (0..rg.n) |m| {
                 const all = ops(rg.cpu, rg.block(m));
@@ -626,6 +656,7 @@ pub fn prologue(e: *Emit, use: Use) void {
                 kill.flags = kill.flags and mk.flags;
                 if (kill.x == 0 and !kill.flags) break;
             }
+            if (color_inputs) kill.x |= rg.inputs.private;
         } else {
             kill = memberKills(e.x.member);
         }

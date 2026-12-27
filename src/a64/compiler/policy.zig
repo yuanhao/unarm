@@ -24,7 +24,7 @@ fn feeds(r: u8, next: *const O.Op) bool {
         .ubfm, .sbfm, .add_i, .logic_i, .add_rr, .csel, .extr, .lslv, .lsrv, .asrv, .rorv => next.b == r,
         .bfm => next.a == r,
         .madd, .maddl => next.d == r or (next.h == .madd and next.d == O.zr and next.e == 0 and next.b == r),
-        .logic_r => next.b == r and next.d == 0 and next.e == 0 and next.imm == ir.full and next.g & 4 == 0,
+        .addsub_r, .logic_r, .logic_ror => next.b == r,
         else => false,
     };
 }
@@ -62,20 +62,19 @@ pub fn choose(ops: []const O.Op, n: usize) Reason {
             }
             return .fallback;
         },
-        .adds_i, .ands_i, .adds_rr, .ands_r, .csel, .ubfm, .sbfm, .madd, .maddl, .bfm, .extr, .lslv, .lsrv, .asrv, .rorv => {},
+        .adds_i, .ands_i, .adds_rr, .ands_r, .csel, .ubfm, .sbfm, .madd, .maddl, .bfm, .extr, .lslv, .lsrv, .asrv, .rorv, .addsub_r, .addsubs_r, .logic_r, .logic_ror => {},
         else => return .fallback,
     }
     if (n >= ir.limit) return .fallback;
     const next = if (n + 1 < ops.len) &ops[n + 1] else null;
     switch (op.h) {
         .adds_i, .ands_i => return if (literal(prev, op.b) or (op.h == .ands_i and logicalPredicate(next))) .predicate else .fallback,
-        .adds_rr, .ands_r => {
-            if (op.h == .ands_r and (op.d != 0 or op.e != 0 or op.imm != ir.full or op.g & 4 != 0)) return .fallback;
+        .adds_rr, .addsubs_r, .ands_r => {
             if (op.h == .ands_r and logicalPredicate(next)) return .predicate;
             if (op.h == .adds_rr and op.g & 1 != 0 and op.b == op.c) return .predicate;
             return if (literal(prev, op.b) and literal(prev, op.c)) .predicate else .fallback;
         },
-        .lslv, .lsrv, .asrv, .rorv, .madd, .maddl => if (prev != null and literal(prev, op.c)) return .forwarding,
+        .lslv, .lsrv, .asrv, .rorv, .madd, .maddl, .addsub_r, .logic_r, .logic_ror => if (prev != null and literal(prev, op.c)) return .forwarding,
         .csel => if (op.b == op.c and op.imm & (3 << 16) == 0) return .predicate,
         else => {},
     }

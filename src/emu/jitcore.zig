@@ -1201,6 +1201,12 @@ pub const Error = error{ Unsupported, Overflow };
 /// [0] is the block that got hot) and its emission state.
 pub const Region = struct {
     cpu: *Cpu,
+    // Compilation scratch only. A v1 target can assign member-local
+    // inputs during the existing register usage pass.
+    inputs: if (options.proven_ir and options.path_learn) struct {
+        reads: [max_members]u32 = undefined,
+        private: u32 = 0,
+    } else void = if (options.proven_ir and options.path_learn) .{} else {},
     // v1 embeds three more per-CPU operands than the tenured op ID.
     // These are byte offsets recorded by the emitter, never Wasm scans.
     sites: if (options.multicore) [max_members]Sites else void = undefined,
@@ -3130,13 +3136,17 @@ pub fn Jit(comptime I: type) type {
 
         /// OR the register usage of members 1.. into `use` (member 0 is the block
         /// emitModule was called for).
-        fn regionUse(cpu: *Cpu, rg: *const Region, use: *Use) void {
+        fn regionUse(cpu: *Cpu, rg: *Region, use: *Use) void {
+            const color = options.proven_ir and options.path_learn and @hasDecl(I, "memberInputs");
+            if (color) rg.inputs.reads[0] = use.read;
             for (1..rg.n) |m| {
                 const all = I.ops(cpu, rg.block(m));
                 var u: usize = 0;
                 while (u < all.len and I.supported(all[u])) u += 1;
                 if (path_engine.selective) u = pathLength(rg.block(m), u);
-                use.add(I.blockUse(all[0..u]));
+                const member_use = I.blockUse(all[0..u]);
+                if (color) rg.inputs.reads[m] = member_use.read;
+                use.add(member_use);
             }
         }
 
@@ -3252,6 +3262,7 @@ pub fn Jit(comptime I: type) type {
             rg.cur = m;
             // A member may be entered first: its own state starts afresh.
             I.beginMember(e, all[0..u]);
+            if (@hasDecl(I, "memberInputs")) I.memberInputs(e, rg, m);
             if (options.multicore and e.ok) rg.sites[m].index = @intCast(e.pos + 1);
             e.k64(rg.idx[m]);
             e.set(l_cur);

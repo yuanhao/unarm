@@ -64,6 +64,10 @@ fn describe(out: *std.ArrayList(u8), gpa: std.mem.Allocator, v: ir.Value) !void 
             else => {
                 try out.appendSlice(gpa, ", ");
                 if (v.rhs == ir.zr) try out.print(gpa, "0x{x}", .{v.imm}) else try register(out, gpa, v.rhs);
+                const m = v.operand;
+                if (m.left != 0) try out.print(gpa, ", LSL #{d}", .{m.left});
+                if (m.right != 0) try out.print(gpa, ", {s} #{d}", .{ if (m.rotate) "ROR" else if (m.signed) "ASR" else "LSR", m.right });
+                if (m.invert) try out.appendSlice(gpa, " inverted");
             },
         }
     }

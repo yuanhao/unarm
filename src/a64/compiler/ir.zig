@@ -71,12 +71,42 @@ pub fn holds(mask: u16, nzcv: u4) bool {
     return mask & (@as(u16, 1) << nzcv) != 0;
 }
 
+/// A register operand can be shifted, extended or rotated before the
+/// binary operation. A logical complement applies after the transform.
+/// Keep it on the consuming instruction so fault/exit indices stay exact.
+pub const Operand = packed struct(u16) {
+    left: u6 = 0,
+    right: u6 = 0,
+    signed: bool = false,
+    rotate: bool = false,
+    invert: bool = false,
+    reserved: u1 = 0,
+
+    pub fn key(m: Operand) u16 {
+        return @bitCast(m);
+    }
+
+    pub fn apply(m: Operand, x: u64, narrow: bool) u64 {
+        if (m.key() == 0) return x;
+        const shifted = if (m.rotate) blk: {
+            const mask: u64 = if (narrow) word else full;
+            const back: u6 = (0 -% m.right) & (if (narrow) @as(u6, 31) else 63);
+            break :blk (((x & mask) >> m.right) | (x << back)) & mask;
+        } else if (m.signed)
+            @as(u64, @bitCast(@as(i64, @bitCast(x << m.left)) >> m.right))
+        else
+            (x << m.left) >> m.right;
+        return if (m.invert) ~shifted else shifted;
+    }
+};
+
 pub const Value = struct {
     imm: u64 = 0,
     dst: u8,
     lhs: u8 = zr,
     // XZR also denotes the zero immediate in binary operations.
     rhs: u8 = zr,
+    operand: Operand = .{},
     // Three-source products are lhs +/- rhs * factor. Keep the
     // accumulator first so it can arrive on the Wasm operand stack.
     factor: u8 = zr,
@@ -124,6 +154,8 @@ pub const Value = struct {
         if (k.unsignedLong()) return x & word;
         return x;
     }
+    /// r is the transformed operand, also used to calculate carry and
+    /// overflow. Known-bit analysis transforms bounds before this step.
     pub fn eval(v: Value, l: u64, r: u64, factor: u64) u64 {
         return (switch (v.kind) {
             .literal => v.imm,

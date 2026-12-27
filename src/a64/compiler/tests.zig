@@ -242,6 +242,95 @@ test "a64 jit optimizing compiler: fused products, shifts and bit tests agree wi
     }
 }
 
+test "a64 jit optimizing compiler: register modifiers are part of the value and the flags" {
+    const b = plan(&.{
+        0x8b02_0821, // ADD X1,X1,X2,LSL #2
+        0x8b02_0823, // ADD X3,X1,X2,LSL #2
+        0x8b02_0c24, // ADD X4,X1,X2,LSL #3
+        0x8b02_0825, // ADD X5,X1,X2,LSL #2
+        0xeb00_041f, // CMP X0,X0,LSL #1
+        0x5400_0040, // B.EQ
+    });
+    try t.expectEqual(6, b.count());
+    try t.expectEqual(ir.Kind.add, b.code[1].kind); // X1 redefined
+    try t.expectEqual(ir.Kind.add, b.code[2].kind); // distinct shift
+    try t.expectEqual(ir.Kind.copy, b.code[3].kind);
+    try t.expectEqual(3, b.code[3].lhs);
+    try t.expectEqual(null, b.taken);
+    try t.expectEqual(ir.Flags.dynamic, b.code[4].flags);
+    const overflow = plan(&.{ 0x12b0_0000, 0x5280_0041, 0x2b41_0402, 0x5400_0046 }); // W: INT_MAX + (2 >> 1)
+    try t.expect(overflow.taken.?);
+    try t.expectEqual(0b1001, overflow.code[2].nzcv);
+    const carry = plan(&.{ 0x9280_0000, 0xd280_0041, 0xab21_0002, 0x5400_0042 }); // X: -1 + UXTB(2)
+    try t.expect(carry.taken.?);
+    try t.expectEqual(0b0010, carry.code[2].nzcv);
+    const rotate = plan(&.{ 0xd280_0021, 0x4ae1_07e0 }); // EON W0,WZR,W1,ROR #1
+    try t.expectEqual(0x7fff_ffff, rotate.code[1].imm);
+    // Unknown carry or borrow from bit 0 can flip bit 1. Extrema of
+    // the numeric result on their own would not prove any interior bit.
+    for ([_]u32{ 0x9100_0400, 0xd100_0400 }) |op| {
+        try t.expectEqual(null, plan(&.{ 0x9240_0020, op, 0x3608_0040 }).taken);
+        try t.expect(plan(&.{ 0x9240_0020, op, 0x3610_0040 }).taken == (if (op == 0x9100_0400) @as(?bool, true) else null));
+    }
+}
+
+test "a64 jit optimizing compiler: shifted and extended register code agrees with runRef" {
+    const std = @import("std");
+    const jc = @import("../../emu/jitcore.zig");
+    const machine = @import("../machine.zig");
+    var ms = [_]machine.Machine{ try machine.Machine.init(t.allocator), try machine.Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const base = 0x10000;
+    var words: [1024]u32 = undefined;
+    for (0..64) |case| {
+        const code = words[case * 16 ..][0..16];
+        const k: u32 = @intCast(case);
+        const sf = (k & 1) << 31;
+        const extend = ((k >> 1) & 7) << 13 | (k % 5) << 10;
+        const shift = (if (sf != 0) @as(u32, 63) else 31) << 10;
+        const sub = (k & 16) << 26;
+        code[0] = 0x9100_0423; // ADD X3,X1,#1
+        code[1] = sf | sub | 0x0b22_0063 | extend; // ADD/SUB R3,R3,R2,extend
+        code[2] = sf | 0x0b22_03ff | extend; // SP or WSP, not ZR
+        code[3] = sf | 0x4ae2_0064 | shift; // EON R4,R3,R2,ROR
+        code[4] = sf | 0x0a62_0084 | shift; // BIC R4,R4,R2,LSR
+        code[5] = sf | 0x2aa2_0085 | shift; // ORN R5,R4,R2,ASR
+        code[6] = sf | sub | 0x0b85_00a6 | shift; // ADD/SUB R6,R5,R5,ASR
+        code[7] = 0xd280_0067; // MOV X7,#3
+        code[8] = sf | sub | 0x0b02_0ce8; // ADD/SUB R8,R7,R2,LSL #3
+        code[9] = if (k & 32 == 0) 0x3700_0048 else 0x3718_0048; // bit 0 fixed, bit 3 varies
+        code[10] = 0x9100_04a5; // observable fallthrough
+        code[11] = sf | (if (k & 32 == 0) sub | 0x2b22_00c9 | extend else 0x6a22_00c9 | shift);
+        code[12] = 0x5400_0040 | (k & 15); // all B.cond predicates
+        code[13] = 0x9a81_212a; // CSEL X10,X9,X1,CS
+        code[14] = 0x9a01_012b; // ADC observes outgoing carry
+        code[15] = machine.svc0;
+    }
+    for (&ms) |*m| {
+        m.code(base, &words);
+        if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+    }
+    for (0..64) |case| for ([_]u64{ 0, 1, 0x80, 0x8000_8000, 0x8000_1000_8000_0001, ir.full }) |x| {
+        for (&ms) |*m| {
+            m.regs = .{ .pc = base + case * 64, .sp = 0xabcd_0000_1234_5678, .nzcv = 0xf000_0000 };
+            m.regs.x[1] = ~x;
+            m.regs.x[2] = x;
+        }
+        const initial = ms[0].regs;
+        for ([_]u64{ 32, 2, 3, 9, 10, 11, 12, 13, 14 }) |budget| {
+            for (&ms) |*m| m.regs = initial;
+            try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            try t.expectEqual(ms[1].cpu.budget, ms[0].cpu.budget);
+            try t.expectEqualSlices(u8, std.mem.asBytes(&ms[1].regs), std.mem.asBytes(&ms[0].regs));
+        }
+    };
+    if (jc.enabled) {
+        try t.expect(ms[0].cpu.priv.jit.entries >= 64);
+        try t.expectEqual(0, ms[0].cpu.priv.jit.fails);
+    }
+}
+
 test "a64 jit optimizing compiler: select facts, never assume a dynamic predicate" {
     const Reason = policy.Reason;
     try t.expectEqual(Reason.fallback, decision(&.{}));

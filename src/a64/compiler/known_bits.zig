@@ -13,13 +13,27 @@ const Bits = struct {
         return .{ .one = x, .possible = x };
     }
 
-    fn transfer(v: ir.Value, a: Bits, b: Bits) Bits {
+    fn transfer(v: ir.Value, a: Bits, raw: Bits) Bits {
         const unknown = Bits{ .possible = v.mask() };
+        // Shift/rotate only copy source bits. Complement reverses the bounds.
+        const b = if (v.operand.key() == 0) raw else Bits{
+            .one = v.operand.apply(if (v.operand.invert) raw.possible else raw.one, v.narrow),
+            .possible = v.operand.apply(if (v.operand.invert) raw.one else raw.possible, v.narrow),
+        };
         switch (v.kind) {
             .literal => return constant(v.imm),
             // Each output bit is monotonic in its input bits. This
             // includes copies of the sign bit in signed bitfields.
             .copy, .band, .bor, .insert, .ubfm, .sbfm, .bfm, .extr => {},
+            .add, .sub => {
+                // With both operand bits fixed the result depends only on
+                // carry-in. At each bit the two endpoints bound all possible
+                // carries (or borrows, with the subtrahend bounds reversed).
+                const lo = v.eval(a.one, if (v.kind == .sub) b.possible else b.one, 0);
+                const hi = v.eval(a.possible, if (v.kind == .sub) b.one else b.possible, 0);
+                const varying = (a.one ^ a.possible) | (b.one ^ b.possible) | (lo ^ hi);
+                return .{ .one = lo & ~varying, .possible = (lo | varying) & v.mask() };
+            },
             .lsl, .lsr, .asr, .ror => {
                 if (v.amount(b.one) != v.amount(b.possible)) return unknown;
             },
@@ -31,7 +45,6 @@ const Bits = struct {
                 if (v.invert or v.increment) return unknown;
                 return .{ .one = (a.one & b.one) & v.mask(), .possible = (a.possible | b.possible) & v.mask() };
             },
-            // Carry propagation across unknown bits is not modeled.
             else => return unknown,
         }
         return .{
