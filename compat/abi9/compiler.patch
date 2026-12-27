@@ -151,7 +151,7 @@
  const kwemu = @import("kwemu.zig");
  const core = @import("../cpu/core.zig");
  const Cpu = kwemu.Cpu;
-@@ -1684,6 +1686,26 @@
+@@ -1684,8 +1686,29 @@
      return struct {
          const Op = I.Op;
          const Use = I.Use;
@@ -177,8 +177,11 @@
 +        };
 
          pub const Emit = struct {
++            pub const ModuleState = Emission;
              buf: *[buf_size]u8,
-@@ -1697,9 +1719,8 @@
+             pos: usize = 0,
+             ok: bool = true,
+@@ -1697,9 +1720,8 @@
              /// The engine compiles SIMD (cap_simd).
              simd: bool = false,
              wide_mul: bool = false,
@@ -190,7 +193,7 @@
              /// Open blocks/loops/ifs; the exit block is the outermost.
              nest: u32 = 0,
              /// Highest local index the code got, set or teed so far (an ISA
-@@ -1745,6 +1766,33 @@
+@@ -1745,6 +1767,33 @@
                  };
              }
 
@@ -224,7 +227,7 @@
              pub fn op(e: *Emit, b: u8) void {
                  if (e.pos < buf_size) {
                      e.buf[e.pos] = b;
-@@ -1752,7 +1800,12 @@
+@@ -1752,7 +1801,12 @@
                  } else e.ok = false;
              }
              pub fn ops(e: *Emit, bs: []const u8) void {
@@ -238,7 +241,7 @@
              }
              pub fn uleb(e: *Emit, v0: u64) void {
                  var v = v0;
-@@ -1802,8 +1855,12 @@
+@@ -1802,8 +1856,12 @@
                  return @alignCast(@fieldParentPtr("priv", priv));
              }
              pub fn k64(e: *Emit, v: u64) void {
@@ -253,7 +256,7 @@
              }
              /// A SIMD instruction (prefix 0xfd, opcode as a u32 LEB).
              pub fn vop(e: *Emit, code: u32) void {
-@@ -1816,23 +1873,43 @@
+@@ -1816,23 +1874,43 @@
                  e.op(lane);
              }
              pub fn k32(e: *Emit, v: i32) void {
@@ -311,7 +314,7 @@
              }
              pub fn kf(e: *Emit, v: f64) void {
                  e.op(W.f64_const);
-@@ -1863,9 +1940,12 @@
+@@ -1863,9 +1941,12 @@
                  if (e.mem32) e.op(W.i32_wrap);
              }
              pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
@@ -327,7 +330,7 @@
              }
              /// Push *irqp (the CPU's word of pending interrupts). With a shared
              /// memory another CPU sets it (an IPI: a TLB shootdown waits for the
-@@ -2260,7 +2340,7 @@
+@@ -2260,7 +2341,7 @@
                  e.statCx(Cx.v2_xfer);
                  e.site = 2;
                  I.sync(e);
@@ -336,7 +339,7 @@
                  // The member t's function names if its checked entry stops.
                  e.curV2(rg);
                  if (!e.tail) {
-@@ -3094,6 +3174,9 @@
+@@ -3094,6 +3175,9 @@
              const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
              const e = newEmit(cpu, rg);
@@ -346,7 +349,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, b, rg);
              if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
              // b's per-member state (a region's members set their own).
-@@ -3154,7 +3237,7 @@
+@@ -3154,7 +3238,7 @@
              e.op(W.@"return");
              e.close();
 
@@ -355,7 +358,7 @@
              I.prologue(e, use);
              e.open(W.block, W.void_t); // exit
              if (rg) |r| {
-@@ -3167,11 +3250,7 @@
+@@ -3167,11 +3251,7 @@
                      e.open(W.loop, W.void_t);
                      if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
                  }
@@ -368,7 +371,7 @@
                  if (!full) e.handBack(u, pc);
                  if (self_loop) e.close();
              }
-@@ -3265,6 +3344,9 @@
+@@ -3265,6 +3345,9 @@
              if (nc == 1) return null;
 
              const e = newEmit(cpu, rg);
@@ -378,7 +381,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, rg.block(0), rg);
              e.v2 = true;
 
-@@ -3412,7 +3494,7 @@
+@@ -3412,7 +3495,7 @@
                  e.k64(max_jl);
                  e.op(W.i64_and);
                  e.set(l_jl);
@@ -387,7 +390,7 @@
                  I.prologue(e, use);
                  e.open(W.block, W.void_t); // exit
                  emitMembersOf(e, cpu, rg, list[0..k]);
-@@ -3680,11 +3762,7 @@
+@@ -3680,11 +3763,7 @@
              e.open(W.loop, W.void_t);
              rg.self = e.nest;
              if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);

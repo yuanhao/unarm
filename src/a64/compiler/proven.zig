@@ -245,7 +245,16 @@ test "a64 jit optimizing compiler: failed proof leaves emitter untouched" {
     block.ninsn = 3;
     block.mask = 1;
     const at = jit.At{ .b = &block, .k = 0, .pc = block.pc, .self_loop = false };
-    var e = jit.Emit{ .buf = buf, .mem32 = false, .pos = 8, .set_end = 8, .top = 12 };
+    var e = jit.Emit{ .buf = buf, .mem32 = false, .pos = 8, .top = 12 };
+    // ABI 9 keeps forwarding state in module scratch to stay within the
+    // fixed emitter allocation. Exercise the same sentinel on both ABIs.
+    const State = if (@hasDecl(jit.Emit, "ModuleState")) jit.Emit.ModuleState else struct {};
+    var state: State = .{};
+    const end = if (@hasField(jit.Emit, "set_end")) &e.set_end else blk: {
+        e.emission = &state;
+        break :blk &state.set_end;
+    };
+    end.* = 8;
     e.x.stale = true;
     const ops = [_]Op{
         O.decode(0xd280_0021, 0).op(), // X1 known
@@ -258,7 +267,8 @@ test "a64 jit optimizing compiler: failed proof leaves emitter untouched" {
     try t.expectEqual(0, compile(&e, &ops, n, at));
     try t.expect(e.ok and e.x.stale);
     try t.expectEqual(8, e.pos);
-    try t.expectEqual(8, e.set_end);
+    try t.expectEqual(8, end.*);
+    if (@hasField(jit.Emit, "emission")) try t.expect(e.emission == &state);
     try t.expectEqual(12, e.top);
     for (buf) |byte| try t.expectEqual(0xa5, byte);
 }
