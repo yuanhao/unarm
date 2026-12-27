@@ -1771,7 +1771,9 @@ test "a64 jit mem: stp_q into decoded code" {
 }
 
 test "a64 jit optimizing compiler: constant register offsets share a guarded range only while proven" {
-    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
+    // The full planner uses JIT-only CPU state for generic-call barriers.
+    // The native reference build tests index arithmetic separately.
+    if (!jc.enabled or !@import("kwemu_options").proven_ir) return error.SkipZigTest;
     const t = std.testing;
     const buf = try t.allocator.create([jc.buf_size]u8);
     defer t.allocator.destroy(buf);
@@ -1806,4 +1808,21 @@ test "a64 jit optimizing compiler: constant register offsets share a guarded ran
     masked.imm = 0x7;
     planMember(&e, &.{ idx, base, masked }, 0);
     try t.expect(m.plan[2].mode == .use and m.plan[2].delta == 0);
+}
+
+test "a64 jit optimizing compiler: preserve decoded sign extension and reject unknown index" {
+    if (!@import("kwemu_options").proven_ir) return error.SkipZigTest;
+    const t = std.testing;
+    const op: Op = .{ .h = .ldr64_r, .a = 3, .b = 1, .c = 2, .e = 32, .f = 29, .imm = ~@as(u64, 0) };
+    const mi = memDesc(op).?;
+    var syms: [32]SymVal = undefined;
+    syms[2] = .{ .kind = .reg_off, .root = 2, .off = 0 };
+    try t.expect(resolveIndex(op, mi, &syms).is_reg);
+    syms[2] = .{ .kind = .constant, .val = 0x7fff_ffff_ffff_ffff };
+    const idx = resolveIndex(op, mi, &syms);
+    try t.expect(!idx.is_reg);
+    try t.expectEqual(@as(i64, -8), idx.off);
+    var masked = op;
+    masked.imm = 0xffff;
+    try t.expectEqual(@as(i64, 65528), resolveIndex(masked, mi, &syms).off);
 }
