@@ -1,0 +1,21 @@
+name: Suggest an improvement
+description: Describe an ARM64 workload, debugging task or integration you want UnARM to support.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue.** Use synthetic examples only. For suspected vulnerabilities, follow the [private reporting instructions](https://github.com/yuanhao/unarm/blob/HEAD/SECURITY.md).
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe your use case, where you run UnARM and the limitation you encounter.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: A small example or a way of checking the result helps. Include any workaround you use today.
+    validations:
+      required: true

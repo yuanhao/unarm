@@ -1,0 +1,36 @@
+name: Report a bug
+description: Report incorrect execution, a build failure or a debugger or SDK problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue.** For suspected security problems or leaks, follow the [private reporting instructions](https://github.com/yuanhao/unarm/blob/HEAD/SECURITY.md).
+        Share only synthetic, redistributable examples. Omit binaries, profiles, credentials, private paths, checkpoints and cache snapshots.
+  - type: input
+    id: revision
+    attributes:
+      label: UnARM version or commit
+      placeholder: Tag, commit or package version
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Where did this happen?
+      description: Include host CPU, OS and relevant browser, Node or Zig versions. Mention the runner, compiler flags and kernel ABI if known.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Give the smallest steps you can. A bundled example, synthetic source, ARM64 instruction words or a test seed is useful. Include the instruction budget if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened?
+      description: Include a short sanitized error or the first mismatching value. If you compared interpreter and JIT results, mention which differed.
+    validations:
+      required: true

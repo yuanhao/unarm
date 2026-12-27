@@ -1,0 +1,29 @@
+name: Report a performance regression
+description: Show a workload that slowed down or started using more resources.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue.** For suspected security problems, follow the [private reporting instructions](https://github.com/yuanhao/unarm/blob/HEAD/SECURITY.md).
+        Use synthetic, redistributable data. Keep raw traces, profiles, histories, images, checkpoints and cache snapshots private.
+  - type: textarea
+    id: versions
+    attributes:
+      label: Which builds and host did you compare?
+      description: Include versions or commits, host CPU and OS, runtime versions and relevant compiler or JIT settings. A bisect is optional.
+    validations:
+      required: true
+  - type: textarea
+    id: work
+    attributes:
+      label: What work did each build perform?
+      description: Give a command or small example, input size and iteration count. Mention instruction budgets and how you checked for matching results, such as a synthetic output checksum.
+    validations:
+      required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: What changed?
+      description: Give before and after numbers with units. Separate cold and warm runs, setup and execution if possible. Include any failures. If repeating runs, alternate build order and share the individual timings.
+    validations:
+      required: true

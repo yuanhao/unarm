@@ -1,0 +1,17 @@
+name: Request a private reporting channel
+description: Use only if GitHub's private vulnerability report form is unavailable.
+title: "Request a private reporting channel"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This request is public.** Try [private reporting](https://github.com/yuanhao/unarm/security/advisories/new) first.
+        Leave the title unchanged. Do not include any details, links or attachments here or in comments.
+        A maintainer can use this issue to confirm a private channel.
+  - type: checkboxes
+    id: contact
+    attributes:
+      label: Contact request
+      options:
+        - label: Please confirm a private reporting channel. I will wait to share details.
+          required: true
