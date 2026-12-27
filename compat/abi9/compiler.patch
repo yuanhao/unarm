@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# Copyright (C) 2026 Yuanhao Li
+# The ABI 9 integration applies only to a temporary unkernel source copy.
+--- a/build.zig
++++ b/build.zig
+@@ -78,3 +78,4 @@
+     b.installArtifact(lib_wasm); // zig-out/lib/libkwemu.a
+     const obj_wasm = b.addObject(.{ .name = "kwemu", .root_module = lib_wasm_mod });
++    b.step("abi9-cpu", "Build the kernel object").dependOn(&b.addInstallLibFile(obj_wasm.getEmittedBin(), "kwemu.o").step);
+     b.getInstallStep().dependOn(&b.addInstallLibFile(obj_wasm.getEmittedBin(), "kwemu.o").step);
+@@ -130,6 +131,10 @@
+     harness_jit.rdynamic = true;
+     harness_jit.export_table = true;
+-    harness_jit.root_module.linkLibrary(lib_wasm_jit);
++    if (b.option(bool, "abi9-prebuilt", "Verify the finished archive") orelse false)
++        harness_jit.root_module.addObjectFile(b.path("pair/up/lib/libkwemu.a"))
++    else
++        harness_jit.root_module.linkLibrary(lib_wasm_jit);
++    b.step("abi9-harness", "Build the JIT harness").dependOn(&b.addInstallArtifact(harness_jit, .{}).step);
+     b.installArtifact(harness_jit); // zig-out/bin/kwemu-harness-jit.wasm
+     // The object a kernel links with the JIT (kernel/build.sh's default), so
+     // that test/a64-test.mjs can check its imports too.
+@@ -267,4 +272,5 @@
+ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+     const o = b.addOptions();
++    o.addOption(bool, "compact_a64", false);
+     o.addOption(bool, "a64_ref", a64_ref);
+     o.addOption(u32, "a64_fuzz", a64_fuzz);
+--- a/src/a64/jit/emit.zig
++++ b/src/a64/jit/emit.zig
+@@ -182,5 +182,15 @@
+     };
+ }
+-
++
++pub fn prepareRegisters(e: *Emit) void {
++    vec.flush(e);
++    if (e.x.stale) {
++        reload(e);
++        e.x.stale = false;
++    }
++}
++
++pub const emitSlice = @import("../compiler/abi9.zig").emitSlice;
++
+ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
+     const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
+--- a/src/emu/jitcore.zig
++++ b/src/emu/jitcore.zig
+@@ -3167,11 +3167,7 @@
+                     e.open(W.loop, W.void_t);
+                     if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
+                 }
+-                var pc = b.pc;
+-                for (all[0..u], 0..) |o, k| {
+-                    I.emitOp(e, o, k, pc, b, self_loop);
+-                    pc = I.nextPc(o, pc);
+-                }
++                const pc = I.emitSlice(e, all[0..u], b, self_loop);
+                 if (!full) e.handBack(u, pc);
+                 if (self_loop) e.close();
+             }
+@@ -3680,11 +3676,7 @@
+             e.open(W.loop, W.void_t);
+             rg.self = e.nest;
+             if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);
+-            var pc = b.pc;
+-            for (all[0..u], 0..) |o, k| {
+-                I.emitOp(e, o, k, pc, b, self_loop);
+-                pc = I.nextPc(o, pc);
+-            }
++            const pc = I.emitSlice(e, all[0..u], b, self_loop);
+             if (u < all.len) {
+                 e.handBack(u, pc);
+             } else {
