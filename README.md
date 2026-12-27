@@ -113,6 +113,10 @@ The [policy](src/a64/compiler/policy.zig) runs when the JIT has already chosen a
 2. Send promising sequences to the [IR pipeline](src/a64/compiler/pipeline.zig). The lifter and optimizer independently check every transformation. An incorrect cost estimate can miss a saving or spend extra translation time.
 3. For the remaining runs, emit simple independent pairs directly and keep the release optimizer for dependent integer runs. Isolated instructions use the normal emitter. In selective builds, common zero extensions use Wasm's `i32.wrap_i64` and `i64.extend_i32_u` directly.
 
+The selective backend batches short local indices, constants and memory operands into a single checked write. When a `local.set` with a one-byte index is immediately followed by `local.get` of the same local, it emits `local.tee` at the recorded instruction boundary. This works across instruction families without scanning previously emitted bytes. The release optimizer and full IR keep their original backends.
+
+For simple multiplies the direct path skips the zero addend. A negated product still needs subtraction from zero. Logical instructions that write both the result and condition flags can share one stack value. The W form clears the high word before storing the destination and shifting the result for flag evaluation.
+
 For example, `CMP X5, X5` makes the following equality branch predictable. Comparing X5 with X6 normally needs both runtime inputs. Compare the decisions with these commands.
 
 ```sh

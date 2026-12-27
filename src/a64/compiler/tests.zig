@@ -144,3 +144,60 @@ test "a64 jit optimizing compiler: thirteenth guard and followed exit preserve P
     try t.expectEqual(false, b.taken.?);
     try t.expectEqual(target, O.nextPc(seq[ir.limit], 48));
 }
+
+test "a64 jit optimizing compiler: selective encodings respect LEB boundaries and buffer limits" {
+    if (!@import("kwemu_options").selective_ir) return error.SkipZigTest;
+    const jc = @import("../../emu/jitcore.zig");
+    const W = jc.W;
+    const Emit = @import("../jit/emit.zig").Emit;
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    var e: Emit = .{ .buf = buf, .mem32 = false };
+    e.k32(-64);
+    e.k32(64);
+    e.k64(63);
+    e.k64(@bitCast(@as(i64, -65)));
+    e.mem(W.i64_load, 3, 127);
+    e.mem(W.i64_load, 3, 128);
+    try t.expectEqualSlices(u8, &.{
+        W.i32_const, 0x40, W.i32_const, 0xc0,       0,
+        W.i64_const, 63,   W.i64_const, 0xbf,       0x7f,
+        W.i64_load,  3,    127,         W.i64_load, 3,
+        0x80,        1,
+    }, buf[0..e.pos]);
+    try t.expect(e.ok);
+
+    e.pos = jc.buf_size - 2;
+    e.mem(W.i64_load, 3, 0);
+    try t.expect(!e.ok);
+    try t.expectEqual(jc.buf_size, e.pos);
+    try t.expectEqualSlices(u8, &.{ W.i64_load, 3 }, buf[jc.buf_size - 2 ..]);
+}
+
+test "a64 jit optimizing compiler: forward only an adjacent store to the same short local" {
+    if (!@import("kwemu_options").selective_ir) return error.SkipZigTest;
+    const jc = @import("../../emu/jitcore.zig");
+    const W = jc.W;
+    const Emit = @import("../jit/emit.zig").Emit;
+    const buf = try t.allocator.create([jc.buf_size]u8);
+    defer t.allocator.destroy(buf);
+    var e: Emit = .{ .buf = buf, .mem32 = false };
+    e.set(127);
+    e.get(127);
+    e.get(127);
+    e.set(3);
+    e.get(4);
+    e.set(128);
+    e.get(128);
+    e.set(7);
+    e.k64(7); // The immediate ends with the local number, but is not a set.
+    e.get(7);
+    try t.expectEqualSlices(u8, &.{
+        W.local_tee, 127,  W.local_get, 127,
+        W.local_set, 3,    W.local_get, 4,
+        W.local_set, 0x80, 1,           W.local_get,
+        0x80,        1,    W.local_set, 7,
+        W.i64_const, 7,    W.local_get, 7,
+    }, buf[0..e.pos]);
+    try t.expect(e.ok);
+}

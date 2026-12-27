@@ -99,6 +99,12 @@ function* suffixes(pad, condition) {
   const br = eq(2) | condition;
   const sel = csel(condition, [0, 0x400, 0x40000000, 0x40000400][condition % 4]);
   // The cut index is the branch or NZCV consumer to stop around.
+  // Products with zero and nonzero accumulators. X0 is also a source.
+  yield ['products', [0x9b017c00, 0x1b017c02, 0x9b217c03, 0x9ba17c04, adc], 2];
+  yield ['subtract-products', [0x9b01fc02, 0x1b01fc03, 0x9b21fc04, 0x9ba1fc05, adc], 1];
+  yield ['accumulate', [0x9b010800, 0x9b210803, 0x9ba18804, 0x2a1f03e5, adc], 1];
+  // ANDS must leave both the narrow result and the exact live flags.
+  yield ['logical-flags', [0x6a000003, sel, 0xea010004, br, adc], 1];
   yield ['arithmetic', [add, ...plain, add], 3];
   yield ['known-self-cmp', [cmpSame, br, add, adc], 1];
   yield ['known-wrap', [movn, wraps, sel, br, adc, add], 3];
@@ -130,7 +136,7 @@ for (const pad of pads) for (const cond of conditions) {
   for (const [name, suffix, position] of suffixes(pad, cond)) {
     // Branch-free suffixes do not benefit from repeated condition sweeps.
     if (cond && !['known-self-cmp', 'known-wrap', 'unknown', 'live-through-select',
-      'dynamic-known', 'known-dynamic', 'two-destinations', 'external-consumer',
+      'dynamic-known', 'logical-flags', 'known-dynamic', 'two-destinations', 'external-consumer',
       'external-producer', 'alias-select', 'known-fault-edge', 'dynamic-fault-edge',
       'known-loop'].includes(name)) continue;
     const words = [...prefix, ...suffix, svc];

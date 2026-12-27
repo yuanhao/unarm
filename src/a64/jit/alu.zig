@@ -806,10 +806,16 @@ fn addsFlags(e: *Emit, at: At, sub: bool, bk: ?u64, cw: u6, dst: u8, ccmp: bool,
 /// l_fr; `dst` (unless XZR) = v, its low half for a W form.
 fn logicFlags(e: *Emit, at: At, cw: u6, dst: u8) void {
     if (dst != ops.zr) {
-        e.tee(cm.l_t);
-        low32(e, cw != 0);
-        cm.set(e, dst);
-        e.get(cm.l_t);
+        if (@import("kwemu_options").selective_ir) {
+            // For W operands the flag shift discards the upper half too.
+            low32(e, cw != 0);
+            e.tee(cm.local(dst));
+        } else {
+            e.tee(cm.l_t);
+            low32(e, cw != 0);
+            cm.set(e, dst);
+            e.get(cm.l_t);
+        }
     }
     shl(e, cw);
     e.set(l_fr);
@@ -850,7 +856,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         .mov => {
             cm.get(e, o.b);
             if (@import("kwemu_options").selective_ir and o.imm == 0xffff_ffff) {
-                cm.narrow(e);
+                if (o.b != ops.zr) cm.narrow(e);
             } else if (o.imm != ones) {
                 e.k64(o.imm);
                 e.op(W.i64_and);

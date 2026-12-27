@@ -65,6 +65,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 const path_engine = @import("path.zig");
 const options = @import("kwemu_options");
+// Reuse the compact backend's local forwarding and short encodings in
+// selective mode, independently of its integer window optimizations.
+const forward_locals = options.compact_a64 or options.selective_ir;
+const short_encoding = path_engine.selective or forward_locals;
 const kwemu = @import("kwemu.zig");
 const core = @import("../cpu/core.zig");
 const Cpu = kwemu.Cpu;
@@ -1396,7 +1400,7 @@ pub fn Jit(comptime I: type) type {
             pub fn ops(e: *Emit, bs: []const u8) void {
                 // One bounds check for complete fixed opcode sequences. Keep
                 // the original byte-at-a-time overflow behavior at the edge.
-                if ((path_engine.selective or options.compact_a64) and bs.len <= buf_size - e.pos) {
+                if (short_encoding and bs.len <= buf_size - e.pos) {
                     @memcpy(e.buf[e.pos..][0..bs.len], bs);
                     e.pos += bs.len;
                 } else for (bs) |b| e.op(b);
@@ -1452,7 +1456,7 @@ pub fn Jit(comptime I: type) type {
                 // Only the offline translator records instruction boundaries.
                 const root = @import("root");
                 if (@hasDecl(root, "kwemuOfflineImmediate")) root.kwemuOfflineImmediate(e.pos);
-                if ((path_engine.selective or options.compact_a64) and v +% 64 < 128) {
+                if (short_encoding and v +% 64 < 128) {
                     e.ops(&.{ W.i64_const, @truncate(v & 127) });
                 } else {
                     e.op(W.i64_const);
@@ -1470,7 +1474,7 @@ pub fn Jit(comptime I: type) type {
                 e.op(lane);
             }
             pub fn k32(e: *Emit, v: i32) void {
-                if ((path_engine.selective or options.compact_a64) and v >= -64 and v < 64) {
+                if (short_encoding and v >= -64 and v < 64) {
                     e.ops(&.{ W.i32_const, @intCast(v & 127) });
                 } else {
                     e.op(W.i32_const);
@@ -1478,7 +1482,7 @@ pub fn Jit(comptime I: type) type {
                 }
             }
             inline fn immediate(e: *Emit, opcode: u8, value: u32) void {
-                if ((path_engine.selective or options.compact_a64) and value < 128) {
+                if (short_encoding and value < 128) {
                     e.ops(&.{ opcode, @intCast(value) });
                 } else {
                     e.op(opcode);
@@ -1488,7 +1492,7 @@ pub fn Jit(comptime I: type) type {
             pub fn get(e: *Emit, l: u32) void {
                 // local.set n / local.get n is exactly local.tee n. Only
                 // rewrite a known instruction start, never scan immediates.
-                if (options.compact_a64 and e.ok and e.pos >= 2 and e.pos == e.set_end and e.buf[e.pos - 1] == l) {
+                if (forward_locals and e.ok and e.pos >= 2 and e.pos == e.set_end and e.buf[e.pos - 1] == l) {
                     e.buf[e.pos - 2] = W.local_tee;
                     e.set_end = 0;
                     return;
@@ -1499,7 +1503,7 @@ pub fn Jit(comptime I: type) type {
             pub fn set(e: *Emit, l: u32) void {
                 if (l > e.top) e.top = l;
                 e.immediate(W.local_set, l);
-                if (options.compact_a64 and l < 128) e.set_end = e.pos;
+                if (forward_locals and l < 128) e.set_end = e.pos;
             }
             pub fn tee(e: *Emit, l: u32) void {
                 if (l > e.top) e.top = l;
@@ -1534,7 +1538,7 @@ pub fn Jit(comptime I: type) type {
                 if (e.mem32) e.op(W.i32_wrap);
             }
             pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
-                if ((path_engine.selective or options.compact_a64) and alignment < 128 and off < 128) {
+                if (short_encoding and alignment < 128 and off < 128) {
                     e.ops(&.{ opc, alignment, @intCast(off) });
                 } else {
                     e.immediate(opc, alignment);

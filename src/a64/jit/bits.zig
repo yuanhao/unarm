@@ -147,6 +147,12 @@ fn mulCorr(e: *Emit, s: u8, other: u8) void {
     e.op(W.i64_sub);
 }
 
+// MUL, SMULL and UMULL have a zero addend. MNEG and its long forms
+// still need the zero on the left of the subtraction.
+fn needsAccumulator(o: Op) bool {
+    return !@import("kwemu_options").selective_ir or o.d != ops.zr or o.e != 0;
+}
+
 pub fn emit(e: *Emit, o: Op, at: At) void {
     _ = at;
     switch (o.h) {
@@ -221,22 +227,24 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             cm.set(e, o.a);
         },
         .madd => { // d + b * c or d - b * c (e: SUB), & (~0 >> f)
-            cm.get(e, o.d);
+            const accumulate = needsAccumulator(o);
+            if (accumulate) cm.get(e, o.d);
             cm.get(e, o.b);
             cm.get(e, o.c);
             e.op(W.i64_mul);
-            e.op(if (o.e != 0) W.i64_sub else W.i64_add);
+            if (accumulate) e.op(if (o.e != 0) W.i64_sub else W.i64_add);
             mask(e, ones >> @intCast(o.f));
             cm.set(e, o.a);
         },
         .maddl => { // d +- ext(b) * ext(c): f = 1 sign, 0 zero extension of the low halves
-            cm.get(e, o.d);
+            const accumulate = needsAccumulator(o);
+            if (accumulate) cm.get(e, o.d);
             for ([_]u8{ o.b, o.c }) |s| {
                 lo32(e, s);
                 e.op(if (o.f != 0) W.i64_ext_s else W.i64_ext_u);
             }
             e.op(W.i64_mul);
-            e.op(if (o.e != 0) W.i64_sub else W.i64_add);
+            if (accumulate) e.op(if (o.e != 0) W.i64_sub else W.i64_add);
             cm.set(e, o.a);
         },
         .umulh, .smulh => {
