@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="428" height="96" viewBox="0 0 428 96"
+     role="img" aria-labelledby="name">
+  <title id="name">UnARM</title>
+  <style>
+    .mark { fill: #06795a; }
+    .type { stroke: #152534; }
+    @media (prefers-color-scheme: dark) {
+      .mark { fill: #69e4be; }
+      .type { stroke: #eef5fb; }
+    }
+  </style>
+  <path class="mark" d="M8 16h15v44l22 12 22-12V16h15v53L45 89 8 69zM37 7h16v43l-8 5-8-5z"/>
+  <g class="type" fill="none" stroke-width="11" stroke-linejoin="round">
+    <path d="M109 17v38c0 29 44 29 44 0V17"/>
+    <path d="M173 34v45m0-25c0-23 37-24 37-2v27"/>
+    <path d="m225 79 25-57h4l25 57M234 61h36"/>
+    <path d="M296 79V22h25c24 0 24 32 0 32h-25m24 0 19 25"/>
+    <path d="M356 79V22h2l26 36 26-36h2v57"/>
+  </g>
+</svg>

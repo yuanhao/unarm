@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 380" width="1056" height="380"
+     role="img" aria-labelledby="title description">
+  <title id="title">How UnARM runs the sum loop in a browser worker</title>
+  <desc id="description">UnARM decodes and interprets ARM64 instructions. With the JIT enabled,
+    frequently executed paths can become WebAssembly. Both forms of execution use the same guest
+    registers and memory. At exit, register X19 and the console contain the same sum.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif; fill: #f1f5fb; }
+    .label { font-size: 17px; font-weight: 600; letter-spacing: 1.4px; fill: #a7b6c8; }
+    .title { font-size: 25px; font-weight: 650; }
+    .body { font-size: 20px; fill: #c4cfde; }
+    .code { font: 18px "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .mint { fill: #75e8c6; }
+    .blue { fill: #9dc2ff; }
+    .box { fill: #171d26; stroke: #374251; stroke-width: 1.5; }
+  </style>
+  <rect width="1056" height="380" rx="18" fill="#0d1117"/>
+  <g transform="translate(30 20)">
+    <path fill="#69e4be" d="M0 0h5v15l8 5 8-5V0h5v18l-13 8L0 18zM10 0h6v12l-3 2-3-2z"/>
+    <text class="label" x="41" y="19">BROWSER WORKER</text>
+  </g>
+  <text class="label" text-anchor="end" x="1026" y="39">ARM64 → WEBASSEMBLY</text>
+  <rect class="box" x="28" y="70" width="254" height="172" rx="12"/>
+  <text class="title" x="48" y="109">sum.elf</text>
+  <g class="code">
+    <text x="48" y="147"><tspan class="mint">add</tspan><tspan x="109">x19, x19, x20</tspan></text>
+    <text x="48" y="178"><tspan class="mint">subs</tspan><tspan x="109">x20, x20, #1</tspan></text>
+    <text x="48" y="209"><tspan class="mint">b.ne</tspan><tspan x="109">1b</tspan></text>
+  </g>
+  <path stroke="#b8c5d7" stroke-width="2.5" fill="none" stroke-linejoin="round" d="M282 156h61m-10-9 10 9-10 9"/>
+  <rect class="box" x="346" y="70" width="286" height="172" rx="12"/>
+  <path d="M370 71h57" stroke="#9dc2ff" stroke-width="3"/>
+  <text class="title blue" x="368" y="112">Decoded interpreter</text>
+  <text class="body" x="368" y="154">Run decoded blocks</text>
+  <text class="body" x="368" y="183">and track how often</text>
+  <text class="body" x="368" y="212">they execute.</text>
+  <text class="body" text-anchor="middle" x="694" y="137">Hot paths</text>
+  <path stroke="#75e8c6" stroke-width="2.5" fill="none" stroke-linejoin="round" d="M632 156h120m-10-9 10 9-10 9"/>
+  <rect x="756" y="70" width="272" height="172" rx="12" fill="#102622" stroke="#306357" stroke-width="1.5"/>
+  <path d="M780 71h57" stroke="#75e8c6" stroke-width="3"/>
+  <text class="title mint" x="778" y="112">Wasm JIT</text>
+  <text class="body" x="778" y="154">Optimize eligible</text>
+  <text class="body" x="778" y="183">instructions and run</text>
+  <text class="body" x="778" y="212">the generated Wasm.</text>
+  <g stroke="#a7b6c8" stroke-width="2" fill="none" stroke-linejoin="round">
+    <path d="M489 245v37m-7-30 7-7 7 7m-14 23 7 7 7-7"/>
+    <path d="M892 245v37m-7-30 7-7 7 7m-14 23 7 7 7-7"/>
+  </g>
+  <text class="label" x="30" y="305">OUTPUT</text>
+  <text x="28" y="343" class="code mint" style="font-size:29px;font-weight:bold">500000500000</text>
+  <path d="M346 319h-62m9-8-9 8 9 8" stroke="#75e8c6" stroke-width="2.5" stroke-linejoin="round" fill="none"/>
+  <rect class="box" x="346" y="286" width="682" height="67" rx="12"/>
+  <text class="title" text-anchor="middle" x="687" y="328">Guest registers and memory</text>
+</svg>
