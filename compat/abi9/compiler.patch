@@ -75,18 +75,20 @@
  pub const Emit = C.Emit;
 
  /// What translated ops read and write: X0..X30 and SP (bits 0..31 of
-@@ -182,6 +183,16 @@
+@@ -180,8 +181,18 @@
+         // A call spills and reloads what the module holds (`generic`).
+         .none => if (gen.decode(o.aux())) |f| gen.usage(f) else if (atomic.decode(o.aux())) |a| atomic.usage(a) else if (xzrLoad(o)) |l| mem.usage(l) else if (vec.decode(o.aux())) |v| vec.usage(v) else if (crc.decode(o.aux())) |x| crc.usage(x) else .{},
      };
- }
-
++}
++
 +pub fn prepareRegisters(e: *Emit) void {
 +    vec.flush(e);
 +    if (e.x.stale) {
 +        reload(e);
 +        e.x.stale = false;
 +    }
-+}
-+
+ }
+
 +pub const emitSlice = @import("../compiler/abi9.zig").emitSlice;
 +
  pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bool) void {
@@ -118,15 +120,15 @@
      loadRegs(e, u, .{});
  }
 
-@@ -296,6 +315,7 @@
- pub const l_va = cm.l_va;
- pub const l_e = cm.l_e;
+@@ -298,6 +317,7 @@
+ pub const l_e32 = cm.l_e32;
+ pub const l_x32 = cm.l_x32;
  pub const l_region = cm.l_region;
 +pub const packed_i64_end = cm.l_vbase;
 
  pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
      return cpu.opArena(Op)[cpu.opIndex(b.op)..][0..b.n];
-@@ -323,7 +343,8 @@
+@@ -325,7 +345,8 @@
  }
 
  pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {
@@ -143,10 +145,10 @@
 -    _ = region; // the region locals are among the first (common.zig)
 +    _ = region;
 +    e.startLocals();
-     e.op(if (e.simd) 0x04 else 0x01);
-     e.x.locals_at = e.reserve();
-     e.op(W.i64_t);
-@@ -581,10 +603,33 @@
+     e.op(if (e.simd) 0x05 else 0x02);
+     e.uleb(cm.n_a32);
+     e.op(W.i32_t);
+@@ -580,6 +602,19 @@
      if ((use.flags_read or use.flags_write) and !kill.flags) load(e, W.i64_load32_u, 2, O.nzcv_slot, cm.l_nzcv);
  }
 
@@ -164,6 +166,9 @@
 +}
 +
  pub fn prologue(e: *Emit, use: Use) void {
+     if (e.mem32) {
+         e.get(jc.l_x);
+@@ -589,6 +624,16 @@
      var kill: EntryKills = .{};
      if (!e.v2) {
          if (e.rg) |rg| {
@@ -180,7 +185,7 @@
              kill = .{ .x = std.math.maxInt(u32), .flags = true };
              for (0..rg.n) |m| {
                  const all = ops(rg.cpu, rg.block(m));
-@@ -595,6 +640,7 @@
+@@ -599,6 +644,7 @@
                  kill.flags = kill.flags and mk.flags;
                  if (kill.x == 0 and !kill.flags) break;
              }
@@ -188,7 +193,7 @@
          } else {
              kill = memberKills(e.x.member);
          }
-@@ -662,6 +708,8 @@
+@@ -665,6 +711,8 @@
      _ = bits;
      _ = mem;
      _ = branch;
@@ -249,10 +254,13 @@
              cm.set(e, o.a);
          },
          .umulh, .smulh => {
-@@ -524,6 +533,23 @@
-     }
- }
-
+@@ -521,7 +530,24 @@
+             0xfc,        opcode,                W.local_set, @intCast(cm.local(2)),
+             W.drop,
+         }, buf[0..e.pos]);
++    }
++}
++
 +// Region and cluster prologues can assign different physical locals.
 +// Match the high half's local.set and the same local at the register
 +// write-back. The two destinations in this test have single-byte offsets.
@@ -262,17 +270,15 @@
 +        const op = wasm[i..][0..5];
 +        if (op[0] != 0xfc or op[1] != opcode or op[2] != W.local_set or op[4] != W.drop) continue;
 +        const id = op[3];
-+        if (id <= jc.l_jl or id >= cm.l_vbase) continue;
++        if (id < cm.l_npc or id >= cm.l_vbase) continue;
 +        if (!@import("kwemu_options").proven_ir and id != cm.local(dst)) continue;
 +        const store = [_]u8{ W.local_get, id, W.i64_store, 3, @intCast(cm.off(dst)) };
 +        if (std.mem.indexOf(u8, wasm[i + 5 ..], &store) != null) return true;
-+    }
+     }
 +    return false;
-+}
-+
+ }
+
  test "a64 jit bits: high multiply with and without wide Wasm instructions" {
-     if (!jc.enabled) return error.SkipZigTest;
-     const t = std.testing;
 @@ -578,8 +604,8 @@
          try t.expectEqual(handbacks, st.handbacks);
          // Both members share one module. Match each op through its local.set and drop.
@@ -305,10 +311,11 @@
      if (tb.pc & 0xfff == 0) return true;
      const prev = kwemu.Cpu.hostRead(u32, tb.host - 4);
      return (prev & 0xfc00_0000 == 0x9400_0000) or (prev & 0xffff_fc1f == 0xd63f_0000);
-@@ -1034,3 +1037,12 @@
+@@ -1033,4 +1036,13 @@
+         // The new SVC runs compiled (jitcore.zig, code_syscall).
          try tt.expectEqual(@as(u64, 0), m.cpu.priv.jit.handbacks);
      }
- }
++}
 +
 +test "a64 jit optimizing compiler: multicore RET prediction uses no guest mapping" {
 +    if (!@import("kwemu_options").multicore) return error.SkipZigTest;
@@ -317,7 +324,7 @@
 +    // A non-page-start target with no valid predecessor host address.
 +    b.host = 0;
 +    try @import("std").testing.expect(isCallReturnSite(&b));
-+}
+ }
 --- a/src/a64/jit/mem.zig
 +++ b/src/a64/jit/mem.zig
 @@ -40,6 +40,8 @@
@@ -355,7 +362,7 @@
              } else {
                  vaImm(e, h.reg, @bitCast(h.min_off));
              }
-@@ -683,9 +688,81 @@
+@@ -683,10 +688,82 @@
      return true;
  }
 
@@ -393,7 +400,7 @@
 +    fn key(x: IndexTerm) u16 {
 +        return @bitCast(x);
 +    }
-+
+
 +    fn derive(o: Op, mi: MemDesc, syms: *const [32]SymVal) ?IndexTerm {
 +        if (!mi.is_reg) return .{};
 +        if (!region_reuse or o.c >= 32) return null;
@@ -434,9 +441,10 @@
 +        e.set(cm.l_va);
 +    }
 +};
-
++
  fn stepSym(syms: *[32]SymVal, o: Op, next_id: *u16) void {
      switch (o.h) {
+         .nop, .b_f => return,
 @@ -807,12 +884,13 @@
 
  /// A region-invariant base register's accesses (`beginRegion`).
@@ -491,14 +499,13 @@
      }
 -    if (in_loop_mask == 0) return;
 -    e.x.mem.rg_in_loop = in_loop_mask;
--
--    // Step 2: Scan loop members for accesses via region-invariant registers (never written in region).
 +    if (!region_reuse and in_loop_mask == 0) return 0;
 +    // Keep every slot available to loops when there is a cycle. In a
 +    // straight-line region require reuse between reachable members below.
 +    const eligible = if (in_loop_mask != 0) in_loop_mask else @as(u16, @truncate((@as(u32, 1) << @intCast(n_m)) - 1));
 +    e.x.mem.rg_eligible = eligible;
-+
+
+-    // Step 2: Scan loop members for accesses via region-invariant registers (never written in region).
 +    // Step 2: Both address terms must remain invariant throughout the region.
      // Keep R and W separate so a read never suffers a spurious write-TLB miss.
      const cands = &e.x.mem.tmp.region.cands;
@@ -599,7 +606,7 @@
  }
 
  /// Self-loop preheader TLB hoisting: called right BEFORE `e.open(W.loop, W.void_t)`
-@@ -1580,7 +1679,7 @@
+@@ -1584,7 +1683,7 @@
      const use_rg_hoist = blk: {
          if (ext.n_rg_hoist == 0 or own) break :blk false;
          const rg = e.rg orelse break :blk false;
@@ -608,7 +615,7 @@
      };
      var rg_hoist_seen: u8 = 0; // bit s = slot s already emitted rg_hoist_head in this member
      var eff_skip: u64 = skip_mask;
-@@ -1606,10 +1705,12 @@
+@@ -1610,10 +1709,12 @@
              continue;
          }
          if ((eff_skip & (@as(u64, 1) << @intCast(k))) == 0) {
@@ -624,7 +631,7 @@
                      const sv = syms[mi.base];
                      if (sv.kind == .reg_off and sv.root < 32 and inSymRange(mi.off)) {
                          const eff = sv.off + mi.off;
-@@ -1617,7 +1718,7 @@
+@@ -1621,7 +1722,7 @@
                              const end_off = eff + @as(i64, mi.size) - 1;
                              for (0..ext.n_rg_hoist) |s| {
                                  const h = ext.rg_hoist[s];
@@ -633,7 +640,7 @@
                                      if (eff >= h.min_off and end_off <= h.min_off + @as(i64, h.span)) {
                                          const sbit = @as(u8, 1) << @intCast(s);
                                          const is_first = (rg_hoist_seen & sbit) == 0;
-@@ -2490,3 +2591,128 @@
+@@ -2494,3 +2595,128 @@
          try kt.kind(.ldr64_r, genIvMixed, .{ .words = 1, .rounds = 400, .budget = 300_000, .seed = seed, .warm_tlb = seed & 1 == 0, .rwx_code = seed % 3 == 0, .translated = false });
      }
  }
@@ -774,7 +781,7 @@
  //!   kw_host_jit_free(slot: u32)
  //!       Put the slot's original function back and drop the module.
  //!
-@@ -64,6 +67,8 @@
+@@ -65,6 +68,8 @@
  const std = @import("std");
  const builtin = @import("builtin");
  const options = @import("kwemu_options");
@@ -783,7 +790,7 @@
  const kwemu = @import("kwemu.zig");
  const core = @import("../cpu/core.zig");
  const Cpu = kwemu.Cpu;
-@@ -1549,6 +1554,13 @@
+@@ -1555,6 +1560,13 @@
  /// [0] is the block that got hot) and its emission state.
  pub const Region = struct {
      cpu: *Cpu,
@@ -797,27 +804,27 @@
      n: usize = 0,
      idx: [max_members]u32 = undefined,
      /// Member being emitted, and number of members in the current `emitMembersOf` list.
-@@ -1564,6 +1576,8 @@
-     /// Byte offset in `State.buf` of each member's 5-byte padded `b.op`
+@@ -1571,6 +1583,8 @@
      /// i32.const in `checkedEntry`, patched after `tenure` succeeds.
      op_patch: [max_members]usize = undefined,
-+
-+    pub const Sites = struct { index: u16, op: u16, generation: u16 };
 
++    pub const Sites = struct { index: u16, op: u16, generation: u16 };
++
      pub fn block(rg: *const Region, m: usize) *const Block {
          return &rg.cpu.blocks()[rg.idx[m]];
-@@ -1684,8 +1698,29 @@
+     }
+@@ -1693,8 +1707,29 @@
      return struct {
          const Op = I.Op;
          const Use = I.Use;
 +        const packed_end = if (options.proven_ir and @hasDecl(I, "packed_i64_end")) I.packed_i64_end else 0;
 +        const LocalMap = if (packed_end == 0) struct {} else struct {
-+            // Zero means unseen. The parameters (0..3) never move.
++            // Zero means unseen. Parameters and the two i32 address locals never move.
 +            slots: [packed_end]u8 = undefined,
 +            next: u8 = 0,
-+
+
 +            comptime {
-+                std.debug.assert(packed_end > l_jl + 1 and packed_end <= 128);
++                std.debug.assert(packed_end > I.l_npc and packed_end <= 128);
 +            }
 +        };
 +
@@ -830,13 +837,13 @@
 +            map: LocalMap = .{},
 +            set_end: usize = 0,
 +        };
-
++
          pub const Emit = struct {
 +            pub const ModuleState = Emission;
              buf: *[buf_size]u8,
              pos: usize = 0,
              ok: bool = true,
-@@ -1697,9 +1732,8 @@
+@@ -1706,9 +1741,8 @@
              /// The engine compiles SIMD (cap_simd).
              simd: bool = false,
              wide_mul: bool = false,
@@ -848,7 +855,7 @@
              /// Open blocks/loops/ifs; the exit block is the outermost.
              nest: u32 = 0,
              /// Highest local index the code got, set or teed so far (an ISA
-@@ -1745,6 +1779,33 @@
+@@ -1754,6 +1788,33 @@
                  };
              }
 
@@ -857,7 +864,7 @@
 +            pub fn startLocals(e: *Emit) void {
 +                if (packed_end == 0) return;
 +                if (e.emission) |ctx| {
-+                    ctx.map = .{ .slots = @splat(0), .next = l_jl + 1 };
++                    ctx.map = .{ .slots = @splat(0), .next = I.l_npc };
 +                    ctx.set_end = 0;
 +                }
 +                e.top = 0;
@@ -868,7 +875,7 @@
 +            // the logical numbering, as does the parameter-only v2 wrapper.
 +            inline fn physical(e: *Emit, slot: u32) u32 {
 +                if (packed_end == 0) return slot;
-+                if (slot <= l_jl or slot >= packed_end) return slot;
++                if (slot < I.l_npc or slot >= packed_end) return slot;
 +                const map = &(e.emission orelse return slot).map;
 +                const id = &map.slots[slot];
 +                if (id.* == 0) {
@@ -882,7 +889,7 @@
              pub fn op(e: *Emit, b: u8) void {
                  if (e.pos < buf_size) {
                      e.buf[e.pos] = b;
-@@ -1752,7 +1813,12 @@
+@@ -1761,7 +1822,12 @@
                  } else e.ok = false;
              }
              pub fn ops(e: *Emit, bs: []const u8) void {
@@ -896,7 +903,7 @@
              }
              pub fn uleb(e: *Emit, v0: u64) void {
                  var v = v0;
-@@ -1802,8 +1868,12 @@
+@@ -1811,8 +1877,12 @@
                  return @alignCast(@fieldParentPtr("priv", priv));
              }
              pub fn k64(e: *Emit, v: u64) void {
@@ -911,21 +918,20 @@
              }
              /// A SIMD instruction (prefix 0xfd, opcode as a u32 LEB).
              pub fn vop(e: *Emit, code: u32) void {
-@@ -1816,23 +1886,43 @@
+@@ -1825,23 +1895,43 @@
                  e.op(lane);
              }
              pub fn k32(e: *Emit, v: i32) void {
 -                e.op(W.i32_const);
 -                e.sleb(v);
--            }
--            pub fn get(e: *Emit, l: u32) void {
 +                if (short_encoding and v >= -64 and v < 64) {
 +                    e.ops(&.{ W.i32_const, @intCast(v & 127) });
 +                } else {
 +                    e.op(W.i32_const);
 +                    e.sleb(v);
 +                }
-+            }
+             }
+-            pub fn get(e: *Emit, l: u32) void {
 +            inline fn immediate(e: *Emit, opcode: u8, value: u32) void {
 +                if (short_encoding and value < 128) {
 +                    e.ops(&.{ opcode, @intCast(value) });
@@ -946,20 +952,18 @@
                  if (l > e.top) e.top = l;
 -                e.op(W.local_get);
 -                e.uleb(l);
--            }
--            pub fn set(e: *Emit, l: u32) void {
 +                e.immediate(W.local_get, l);
-+            }
+             }
+-            pub fn set(e: *Emit, l: u32) void {
 +            pub fn set(e: *Emit, slot: u32) void {
 +                const l = e.physical(slot);
                  if (l > e.top) e.top = l;
 -                e.op(W.local_set);
 -                e.uleb(l);
--            }
--            pub fn tee(e: *Emit, l: u32) void {
 +                e.immediate(W.local_set, l);
 +                if (forward_locals and e.emission != null and l < 128) e.emission.?.set_end = e.pos;
-+            }
+             }
+-            pub fn tee(e: *Emit, l: u32) void {
 +            pub fn tee(e: *Emit, slot: u32) void {
 +                const l = e.physical(slot);
                  if (l > e.top) e.top = l;
@@ -969,7 +973,7 @@
              }
              pub fn kf(e: *Emit, v: f64) void {
                  e.op(W.f64_const);
-@@ -1863,9 +1953,12 @@
+@@ -1872,9 +1962,12 @@
                  if (e.mem32) e.op(W.i32_wrap);
              }
              pub fn mem(e: *Emit, opc: u8, alignment: u8, off: u64) void {
@@ -985,18 +989,38 @@
              }
              /// Push *irqp (the CPU's word of pending interrupts). With a shared
              /// memory another CPU sets it (an IPI: a TLB shootdown waits for the
-@@ -2029,6 +2122,10 @@
+@@ -1998,12 +2091,18 @@
+                 return if (v < 1 << 7) 1 else if (v < 1 << 14) 2 else 3;
+             }
+
++            // Only a module eligible for reuse on another worker must
++            // keep CPU, TLB, transfer-cache and block addresses relative.
++            inline fn sharedTemplate(e: *const Emit) bool {
++                return options.multicore and e.shared;
++            }
++
+             /// Push the memory address operand for `cpu + off` and return the
+             /// load/store offset immediate. On a memory32 kernel below 2 GiB,
+             /// bake `cpu + off` into the offset immediate (`i32.const 0`).
+             pub fn cpuAddr(e: *Emit, off: u64) u64 {
+                 const abs = @intFromPtr(e.cpu()) + off;
+-                if (e.mem32 and abs < (1 << 31)) {
++                if (e.mem32 and !e.sharedTemplate() and abs < (1 << 31)) {
+                     e.k32(0);
+                     return abs;
+                 }
+@@ -2050,6 +2149,10 @@
              /// a register of its own. A module runs only on the CPU it was
              /// emitted for (kwemu.md, Per-CPU code).
              fn cpuInOffset(e: *const Emit) bool {
 +                // In shared templates TLB loads must use l_cpu, never an
 +                // address from the producer. Keep upstream's normal fast
 +                // path in every other build.
-+                if (options.multicore and e.shared) return false;
++                if (e.sharedTemplate()) return false;
                  return @intFromPtr(e.cpu()) + @max(tlb_r_off, tlb_w_off) + 8 < 1 << 31;
              }
              /// The offset immediate of the loads from the TLB at `tlb_off`,
-@@ -2260,7 +2357,7 @@
+@@ -2279,7 +2382,7 @@
                  e.statCx(Cx.v2_xfer);
                  e.site = 2;
                  I.sync(e);
@@ -1005,7 +1029,16 @@
                  // The member t's function names if its checked entry stops.
                  e.curV2(rg);
                  if (!e.tail) {
-@@ -2667,6 +2764,8 @@
+@@ -2405,7 +2508,7 @@
+                 // invalidated on TLB flush / slot free / code invalidation):
+                 if (e.mem32) {
+                     const xfer_abs = @intFromPtr(e.cpu()) + xfer_off;
+-                    const add_cpu = xfer_abs + 24 >= (1 << 31);
++                    const add_cpu = e.sharedTemplate() or xfer_abs + 24 >= (1 << 31);
+                     const xbase = if (add_cpu) xfer_off else xfer_abs;
+                     if (add_cpu) {
+                         e.get(l_cpu);
+@@ -2724,6 +2827,8 @@
              // emit buffer: avoids evicting live tenured blocks for members that
              // overflow and are dropped. Each member's `checkedEntry` reserves a
              // 5-byte i32.const for its op number, patched once tenured.
@@ -1014,7 +1047,7 @@
              var closed = false;
              var limit: usize = b.n;
              var len: usize = 0;
-@@ -2676,7 +2775,17 @@
+@@ -2733,7 +2838,17 @@
                      var work_rg = rg.*;
                      if (work_rg.n > 1) orderRegionRpo(cpu, &work_rg);
                      const b0 = if (work_rg.n > 1) work_rg.block(0) else b;
@@ -1033,7 +1066,7 @@
                          if (work_rg.n > 1) {
                              rg.idx = work_rg.idx;
                              rg.op_patch = work_rg.op_patch;
-@@ -2754,7 +2863,7 @@
+@@ -2811,7 +2926,7 @@
              // What a region's size decides (`noteHot`) is its code: the branch
              // hints, which an engine may skip, do not count.
              pool(cpu)[i].size = @intCast(len - @as(*const Emit, @ptrCast(&cpu.priv.emit)).hint_len);
@@ -1042,7 +1075,7 @@
              if (r < 0) {
                  if (grow) |g| {
                      pool(cpu)[g].page |= page_closed;
-@@ -3075,6 +3184,27 @@
+@@ -3132,6 +3247,27 @@
              return e;
          }
 
@@ -1070,7 +1103,7 @@
          fn emitModuleClosed(cpu: *Cpu, b: *const Block, rg: ?*Region, limit: *usize, closed: bool) Error!usize {
              const all = I.ops(cpu, b);
              var u: usize = 0;
-@@ -3094,6 +3224,9 @@
+@@ -3151,6 +3287,9 @@
              const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
              const e = newEmit(cpu, rg);
@@ -1080,7 +1113,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, b, rg);
              if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
              // b's per-member state (a region's members set their own).
-@@ -3154,7 +3287,7 @@
+@@ -3211,7 +3350,7 @@
              e.op(W.@"return");
              e.close();
 
@@ -1089,7 +1122,7 @@
              I.prologue(e, use);
              e.open(W.block, W.void_t); // exit
              if (rg) |r| {
-@@ -3167,11 +3300,7 @@
+@@ -3224,11 +3363,7 @@
                      e.open(W.loop, W.void_t);
                      if (@hasDecl(I, "loopHead")) I.loopHead(e, b);
                  }
@@ -1102,14 +1135,14 @@
                  if (!full) e.handBack(u, pc);
                  if (self_loop) e.close();
              }
-@@ -3198,8 +3327,14 @@
+@@ -3259,8 +3394,14 @@
              if (!e.ok) return error.Overflow;
              const moved = e.hintSection(code_at);
              // `install` patches the members' op numbers in afterwards.
 -            if (rg) |r| for (r.op_patch[0..r.n]) |*at| {
 +            if (rg) |r| for (r.op_patch[0..r.n], 0..) |*at, i| {
                  at.* += moved;
-+                if (options.multicore) {
++                if (options.multicore and e.shared) {
 +                    const shift: u16 = @intCast(moved);
 +                    r.sites[i].index += shift;
 +                    r.sites[i].op += shift;
@@ -1118,7 +1151,7 @@
              };
              return e.pos;
          }
-@@ -3265,6 +3400,9 @@
+@@ -3326,6 +3467,9 @@
              if (nc == 1) return null;
 
              const e = newEmit(cpu, rg);
@@ -1128,7 +1161,7 @@
              if (@hasDecl(I, "beginModule")) I.beginModule(e, cpu, rg.block(0), rg);
              e.v2 = true;
 
-@@ -3412,7 +3550,7 @@
+@@ -3468,7 +3612,7 @@
                  e.k64(max_jl);
                  e.op(W.i64_and);
                  e.set(l_jl);
@@ -1137,7 +1170,7 @@
                  I.prologue(e, use);
                  e.open(W.block, W.void_t); // exit
                  emitMembersOf(e, cpu, rg, list[0..k]);
-@@ -3474,6 +3612,7 @@
+@@ -3530,6 +3674,7 @@
                  for (pool(cpu)[i].members) |m| {
                      if (m != 0 and usable(cpu, &cpu.blocks()[m - 1])) addMember(rg, m - 1);
                  }
@@ -1145,7 +1178,7 @@
                  freeSlot(cpu, i, .grow);
                  st.grows += 1;
              }
-@@ -3595,12 +3734,15 @@
+@@ -3651,12 +3796,15 @@
 
          /// OR the register usage of members 1.. into `use` (member 0 is the block
          /// emitModule was called for).
@@ -1163,17 +1196,25 @@
              }
          }
 
-@@ -3668,7 +3810,9 @@
+@@ -3719,7 +3867,16 @@
              rg.cur = m;
              // A member may be entered first: its own state starts afresh.
              I.beginMember(e, all[0..u]);
+-            e.k64(@intFromPtr(cpu) + blocks_off + @as(u64, rg.idx[m]) * @sizeOf(Block));
 +            if (@hasDecl(I, "memberInputs")) I.memberInputs(e, rg, m);
-             e.get(l_cpu);
-+            if (options.multicore and e.ok) rg.sites[m].index = @intCast(e.pos + 1);
-             e.k64(blocks_off + @as(u64, rg.idx[m]) * @sizeOf(Block));
-             e.op(W.i64_add);
++            const displacement = blocks_off + @as(u64, rg.idx[m]) * @sizeOf(Block);
++            if (options.multicore and e.shared) {
++                e.get(l_cpu);
++                if (e.ok) rg.sites[m].index = @intCast(e.pos + 1);
++                e.k64(displacement);
++                e.op(W.i64_add);
++            } else {
++                e.k64(@intFromPtr(cpu) + displacement);
++            }
              e.set(l_cur);
-@@ -3680,11 +3824,7 @@
+             if (@hasDecl(I, "fpEntry")) I.fpEntry(e, b, all[0..u]);
+             // A self-loop (a guest: its home is a module of its own) branches
+@@ -3729,11 +3886,7 @@
              e.open(W.loop, W.void_t);
              rg.self = e.nest;
              if (self_loop and @hasDecl(I, "loopHead")) I.loopHead(e, b);
@@ -1186,22 +1227,22 @@
              if (u < all.len) {
                  e.handBack(u, pc);
              } else {
-@@ -3731,6 +3871,7 @@
+@@ -3779,6 +3932,7 @@
+             e.op(W.i64_eqz);
              e.open(W.@"if", W.void_t);
-             e.get(l_cpu);
-             e.addr();
-+            if (options.multicore and e.ok) rg.sites[m].op = @intCast(e.pos + 2);
-             e.mem(W.i32_load, 2, at + @offsetOf(Block, "op"));
+             const op_off = e.cpuAddr(at + @offsetOf(Block, "op"));
++            if (options.multicore and e.shared and e.ok) rg.sites[m].op = @intCast(e.pos + 2);
+             e.mem(W.i32_load, 2, op_off);
              e.op(W.i32_const);
              rg.op_patch[m] = e.reserve();
-@@ -3739,6 +3880,7 @@
+@@ -3786,6 +3940,7 @@
+             e.op(W.i32_ne);
              const set: u64 = tlb_x_off + 2 * ((b.pc >> 12) % xtlb_sets) * @sizeOf(XTlb) + @offsetOf(XTlb, "gen");
-             e.get(l_cpu);
-             e.addr();
-+            if (options.multicore and e.ok) rg.sites[m].generation = @intCast(e.pos + 2);
-             e.mem(W.i64_load, 3, at + @offsetOf(Block, "tgen"));
+             const tg_off = e.cpuAddr(at + @offsetOf(Block, "tgen"));
++            if (options.multicore and e.shared and e.ok) rg.sites[m].generation = @intCast(e.pos + 2);
+             e.mem(W.i64_load, 3, tg_off);
              e.tee(l_tg);
-             e.get(l_cpu);
+             const s0_off = e.cpuAddr(set);
 --- a/src/a64/tier.zig
 +++ b/src/a64/tier.zig
 @@ -458,6 +458,7 @@
@@ -1263,10 +1304,10 @@
                  e.k64(o.imm);
                  e.op(W.i64_and);
              }
-@@ -828,7 +837,9 @@
-             cm.get(e, o.b);
-             e.k64(o.imm);
-             e.op(W.i64_add);
+@@ -830,7 +839,9 @@
+                 e.k64(o.imm);
+                 e.op(W.i64_add);
+             }
 -            if (o.d != 0) {
 +            if (@import("kwemu_options").selective_ir) {
 +                low32(e, o.d != 0);
@@ -1274,7 +1315,7 @@
                  e.k64(ones >> @intCast(o.d));
                  e.op(W.i64_and);
              }
-@@ -856,7 +867,10 @@
+@@ -858,7 +869,10 @@
              cm.get(e, o.b);
              e.k64(o.imm);
              e.op(logicOp(o.e));
@@ -1288,7 +1329,7 @@
              }
 --- a/src/a64/jit/common.zig
 +++ b/src/a64/jit/common.zig
-@@ -386,3 +386,10 @@
+@@ -396,3 +396,10 @@
  pub fn abc(o: ops.Op) Use {
      return rd(o.b).with(rd(o.c)).with(wr(o.a));
  }

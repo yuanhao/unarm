@@ -54,7 +54,9 @@ function scalarCount(wasm) {
     }
     assert.equal(u32(), 1, 'expected a single function for the proof fixture');
     u32(); // body size
-    assert(u32() > 0);
+    assert(u32() >= 2);
+    assert.equal(u32(), 2, 'two reserved memory32 address locals');
+    assert.equal(wasm[pos++], 0x7f); // i32
     const count = u32();
     assert.equal(wasm[pos], 0x7e); // i64
     return count;
@@ -73,7 +75,7 @@ function checkProof(wasm, value) {
   const at = wasm.indexOf(Buffer.from([0x42, 0x80 | (value & 127), value >> 7, 0x22]));
   assert(at >= 0, 'missing folded CSINC or local.tee');
   const id = wasm[at + 4];
-  assert(id >= 4 && id < count + 4);
+  assert(id >= 6 && id < count + 6);
   assert.deepEqual(wasm.subarray(at + 5, at + 10), Buffer.from([0x42, 1, 0x7c, 0x21, id]));
 }
 
@@ -170,8 +172,8 @@ function exercise(module, variant, size, eager = true) {
     } else {
       assert(scalarCount(emitted) >= 46, 'expected fixed scalar indices outside proof mode');
       // Both broader IR policies fold through the final ADD. The integer
-      // optimizer cannot lift CMP or CSINC. X12 has fixed local index 49.
-      const folded = Buffer.from([0x42, 0x80 | ((k + 2) & 127), (k + 2) >> 7, 0x21, 49]);
+      // optimizer cannot lift CMP or CSINC. X12 has fixed local index 51.
+      const folded = Buffer.from([0x42, 0x80 | ((k + 2) & 127), (k + 2) >> 7, 0x21, 51]);
       assert.equal(emitted.includes(folded), ['selective', 'ir'].includes(policy.mode),
         'unexpected whole-window predicate folding');
     }

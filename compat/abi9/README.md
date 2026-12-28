@@ -1,9 +1,11 @@
 # UnARM compiler for unkernel ABI 9
 
 This source adapter targets [pithings/unkernel at
-2d127d104f67c6ae2314f5c6373b79afcd90d12d](https://github.com/pithings/unkernel/tree/2d127d104f67c6ae2314f5c6373b79afcd90d12d).
-Use it to build the two CPU archives for that kernel. The standalone
-UnARM SDK uses ABI 7 and its archives are incompatible with ABI 9.
+9778918b710f532ae86d45bea5eb0da45ffb9049](https://github.com/pithings/unkernel/tree/9778918b710f532ae86d45bea5eb0da45ffb9049).
+Build both CPU archives from this same revision for a comparison with stock kwemu.
+The adapter requires the memory32 and packed member changes from
+[unkernel #485](https://github.com/pithings/unkernel/pull/485). The
+standalone UnARM SDK uses ABI 7 and its archives are incompatible with ABI 9.
 
 ## Build and check
 
@@ -45,7 +47,10 @@ faults, invalidation, atomic operations, variable cache layouts and slot
 lifetime. The build 422 control selects an optimizer, leaving the ABI 9
 interpreter and host intact.
 
-The default packs scalar Wasm locals per function. In a v1 region,
+The first two Wasm locals after the four parameters are i32 address
+temporaries. The default packs scalar i64 locals per function after them.
+The slot and region member share the upstream `cur_slot` field. Chained
+transfers retain both values, including entry into a non-head member. In a v1 region,
 read-only inputs used by different members can share a slot. Inputs
 needed again through a cycle stay in distinct locals. The memory planner
 can reuse a checked indexed address when its base and index are invariant
@@ -70,8 +75,9 @@ Three independent switches can be combined with a compiler mode.
 The optional bank lives in one VM's shared linear memory. A hit requires
 matching decoded operations, addresses, ISA, cache layout, capabilities,
 FP policy and memory-check policy. The hash only chooses a cell. The
-receiver computes FP metadata locally and uses its own CPU base for TLB
-loads. Self-loop modules stay local so that ABI 9 learns each CPU's
+receiver computes FP metadata locally. Templates keep CPU state, block
+records, TLB entries and chained transfer lookups relative to the executing
+CPU. Local-only modules retain the upstream absolute-address shortcuts. Self-loop modules stay local so that ABI 9 learns each CPU's
 induction windows and trip counts during emission.
 
 In v1, the consumer relocates the current-block displacement, op load and

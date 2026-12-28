@@ -37,6 +37,13 @@ if ! grep -qx '#define KW_ABI_VERSION 9' "$src/include/kw_emu.h"; then
     echo "expected an unkernel tree with KW_ABI_VERSION 9" >&2
     exit 1
 fi
+# The ABI number stayed at 9 when kwemu reserved two i32 locals and
+# packed the member into cur_slot. Reject pre-change sources explicitly.
+if ! grep -q '^pub const l_x32:' "$src/src/a64/jit/common.zig" ||
+    ! grep -q '^pub const l_e32:' "$src/src/a64/jit/common.zig"; then
+    echo "expected kwemu with memory32 locals and packed members (unkernel 9778918)" >&2
+    exit 1
+fi
 if [ -e "$out" ] || [ -L "$out" ]; then
     echo "choose a new output directory: $out" >&2
     exit 1
