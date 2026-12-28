@@ -111,3 +111,15 @@ do not authenticate third-party builds. The optional `--test` flag also
 runs upstream's `zig build test` with the selected policy in the staged
 tree. Its QEMU and memory32 comparisons need `QEMU_AARCH64` and
 `WASM_OPT` or the tools in their upstream locations.
+
+To test the lowered memory32 modules, run the following command against
+either CPU pair (default or shared) with Binaryen available.
+
+```sh
+WASM_OPT=/path/to/wasm-opt node compat/abi9/packed.mjs zig-out/abi9
+```
+
+The check runs both region formats at distinct CPU bases, compares guest
+state with the interpreter and checks the packed slot on direct and
+indirect entry. A code edit invalidates one member on one CPU. The
+test also checks that a shared template reads the receiving CPU's state.
